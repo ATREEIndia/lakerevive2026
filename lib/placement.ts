@@ -4,7 +4,7 @@ import Polyline from "@arcgis/core/geometry/Polyline";
 import * as centroidOperator from "@arcgis/core/geometry/operators/centroidOperator";
 import * as containsOperator from "@arcgis/core/geometry/operators/containsOperator";
 import * as proximityOperator from "@arcgis/core/geometry/operators/proximityOperator";
-import { ISLAND_SIDE_M } from "./calculations";
+import { ISLAND_SIDE_M } from "./islandSizing";
 import { WEB_MERCATOR, mercatorPolygon, mercatorScale, toLngLat, toMercatorXY } from "./geo";
 import type { MapPoint, PlacedIsland, PlacementResult, Ring } from "./types";
 

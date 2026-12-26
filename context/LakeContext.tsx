@@ -13,6 +13,75 @@ import type {
   SelectedFeature,
   Step,
 } from "@/lib/types";
+import type { TrajectoryKey } from "@/lib/trajectory";
+
+/** cIn/cOut are total phosphorus (TP); bodIn/bodOut are biochemical oxygen demand (BOD). */
+export type HydrologyKey = "qIn" | "qOut" | "cIn" | "cOut" | "bodIn" | "bodOut";
+export type HydrologyValues = Record<HydrologyKey, string>;
+/** Water-quality measures the user can skip on the Parameters step. */
+export type ConcentrationGroup = "bod" | "tp";
+
+/** The trajectories the side panel can show. */
+export type TrajectoryView = "water" | "budget";
+
+export type PlanMode = "budget" | "target";
+
+export const SHORELINE_CONDITIONS = [
+  "Stone pitching", 
+  "Bioengineering", 
+  "Stone pitching+Bioengineering"] as const;
+export type ShorelineCondition = (typeof SHORELINE_CONDITIONS)[number];
+
+/** Raw inputs for the budget-based plan, kept as typed. */
+export interface BudgetPlan {
+  /** Total capital budget, ₹. */
+  capitalBudget: string;
+  /** Share of the capital budget allocated to biodiversity enhancement, 0–100. The rest is the SLR budget. */
+  biodiversityPct: string;
+  /** Water intervention coverage: share of the lake surface the intervention may cover, 0–100. */
+  islandAreaPct: string;
+  shoreline: ShorelineCondition | "";
+}
+
+export const EMPTY_BUDGET_PLAN: BudgetPlan = { capitalBudget: "", biodiversityPct: "", islandAreaPct: "20", shoreline: "" };
+
+export const INFLOW_TYPES = [
+  
+  "Primary treated wastewater after screening and sedimenatation",
+  'Secondary treated effluent which are in compliant with pollution control board discharge standards',
+  "No inflow",
+] as const;
+export type InflowType = (typeof INFLOW_TYPES)[number];
+
+export const OUTFLOW_TYPES = [
+  "Year-round outflow through surface discharge", 
+  "Seasonal outflow through surface discharge", 
+  "No surface discharge"] as const;
+
+
+export type OutflowType = (typeof OUTFLOW_TYPES)[number];
+
+/** Types of water intervention. All but floating islands are constructed wetlands that need land. */
+export const WETLAND_TYPES = [
+  "Horizontal subsurface wetland",
+  "Vertical subsurface wetland",
+  "Free water surface wetland",
+  "Floating islands",
+] as const;
+export type WetlandType = (typeof WETLAND_TYPES)[number];
+
+/** Raw constructed-wetland inputs, kept as typed. */
+export interface WetlandValues {
+  /** Feasible wetland depth at the site, m (0.4–1.5). */
+  depth: string;
+  type: WetlandType | "";
+  /** Land available next to the lake for the constructed wetland, m². */
+  availableArea: string;
+}
+
+export const EMPTY_WETLAND: WetlandValues = { depth: "", type: "Horizontal subsurface wetland", availableArea: "" };
+
+export const EMPTY_HYDROLOGY: HydrologyValues = { qIn: "", qOut: "", cIn: "", cOut: "", bodIn: "", bodOut: "" };
 
 export interface LakeState {
   step: Step;
@@ -29,8 +98,36 @@ export interface LakeState {
   pendingDetected: boolean;
   selected: SelectedFeature | null;
   measurements: LakeMeasurements;
+  /** Raw average-depth input (m) from the Mark features step; prefills Parameters. */
+  lakeDepth: string;
+  /** Type of water entering the lake (one choice for all inlets). */
+  inflowType: InflowType | "";
+  /** How the lake's outlets behave (one choice for all outlets). */
+  outflowType: OutflowType | "";
+  /** Dry weather inflow rate in m³/day, as typed (shown unless the inflow type is "No inflow"). */
+  dryInflow: string;
+  /** Dry weather outflow rate in m³/day, as typed (shown when there is a functional outlet). */
+  dryOutflow: string;
+  /** Optional lake volume in m³, as typed. */
+  lakeVolume: string;
+  /** Raw Hydrology inputs from the Parameters step, kept as typed. */
+  hydrology: HydrologyValues;
+  /** BOD/TP columns the user chose to skip on the Parameters step. */
+  skippedGroups: Record<ConcentrationGroup, boolean>;
+  /** How the treatment is sized: to fit a budget, or to reach a water-quality target. */
+  planMode: PlanMode | null;
+  wetland: WetlandValues;
+  budgetPlan: BudgetPlan;
   parameters: LakeParameters | null;
   placement: PlacementResult | null;
+  /** What-if values typed on the water quality trajectory; empty means "use the planner value". */
+  trajectoryOverrides: Partial<Record<TrajectoryKey, string>>;
+  /** Which trajectory the side panel shows. */
+  trajectoryView: TrajectoryView;
+  /** Whether the trajectory side panel is expanded. */
+  trajectoryOpen: boolean;
+  /** Whether the trajectory panel covers the whole map area (desktop). */
+  trajectoryMaximized: boolean;
   basemap: Basemap;
 }
 
@@ -51,9 +148,23 @@ export type LakeAction =
   | { type: "UNDO" }
   | { type: "CLEAR_ALL" }
   | { type: "SELECT"; feature: SelectedFeature | null }
-  | { type: "SET_MEASUREMENTS"; measurements: LakeMeasurements }
+  | { type: "SET_MEASUREMENTS"; measurements: Partial<LakeMeasurements> }
+  | { type: "SET_DEPTH"; depth: string }
+  | { type: "SET_INFLOW_TYPE"; value: InflowType | "" }
+  | { type: "SET_OUTFLOW_TYPE"; value: OutflowType | "" }
+  | { type: "SET_LAKE_INPUT"; key: "dryInflow" | "dryOutflow" | "lakeVolume"; value: string }
+  | { type: "SET_HYDROLOGY"; key: HydrologyKey; value: string }
+  | { type: "SET_GROUP_SKIPPED"; group: ConcentrationGroup; skipped: boolean }
+  | { type: "SET_PLAN_MODE"; mode: PlanMode }
+  | { type: "SET_WETLAND"; changes: Partial<WetlandValues> }
+  | { type: "SET_BUDGET_PLAN"; changes: Partial<BudgetPlan> }
   | { type: "SET_PARAMETERS"; parameters: LakeParameters }
-  | { type: "SET_PLACEMENT"; placement: PlacementResult }
+  | { type: "SET_PLACEMENT"; placement: PlacementResult | null }
+  /** A null value removes the override, so the field follows the planner value again. */
+  | { type: "SET_TRAJECTORY_OVERRIDE"; key: TrajectoryKey; value: string | null }
+  | { type: "SET_TRAJECTORY_OPEN"; open: boolean; view?: TrajectoryView }
+  | { type: "SET_TRAJECTORY_MAXIMIZED"; maximized: boolean }
+  | { type: "RESET_TRAJECTORY_OVERRIDES" }
   | { type: "SET_BASEMAP"; basemap: Basemap }
   | { type: "RESET" };
 
@@ -70,9 +181,24 @@ const initialState: LakeState = {
   pendingLake: null,
   pendingDetected: false,
   selected: null,
-  measurements: { areaM2: null, farPointIds: [] },
+  measurements: { areaM2: null, measuredAreaM2: null, farPointIds: [] },
+  lakeDepth: "",
+  inflowType: "",
+  outflowType: "",
+  dryInflow: "",
+  dryOutflow: "",
+  lakeVolume: "",
+  hydrology: EMPTY_HYDROLOGY,
+  skippedGroups: { bod: false, tp: false },
+  planMode: "budget",
+  wetland: EMPTY_WETLAND,
+  budgetPlan: EMPTY_BUDGET_PLAN,
   parameters: null,
   placement: null,
+  trajectoryOverrides: {},
+  trajectoryView: "water",
+  trajectoryOpen: false,
+  trajectoryMaximized: false,
   basemap: "arcgis/imagery",
 };
 
@@ -148,7 +274,9 @@ function reducer(state: LakeState, action: LakeAction): LakeState {
       const { kind, id } = action.feature;
       if (kind === "lake") return editFeatures(state, { ...state.features, lake: null });
       const key = pointsKey(kind);
-      return editFeatures(state, { ...state.features, [key]: state.features[key].filter((p) => p.id !== id) });
+      const edited = editFeatures(state, { ...state.features, [key]: state.features[key].filter((p) => p.id !== id) });
+      // Removing a point invalidates the flow type chosen for that kind, so the user picks it again.
+      return kind === "inlet" ? { ...edited, inflowType: "" } : { ...edited, outflowType: "" };
     }
     case "UNDO": {
       if (state.history.length === 0) return state;
@@ -161,15 +289,65 @@ function reducer(state: LakeState, action: LakeAction): LakeState {
       };
     }
     case "CLEAR_ALL":
-      return editFeatures(state, EMPTY_FEATURES);
+      return {
+        ...editFeatures(state, EMPTY_FEATURES),
+        inflowType: "",
+        outflowType: "",
+        dryInflow: "",
+        dryOutflow: "",
+      };
     case "SELECT":
       return { ...state, selected: action.feature };
     case "SET_MEASUREMENTS":
-      return { ...state, measurements: action.measurements };
+      return { ...state, measurements: { ...state.measurements, ...action.measurements } };
+    case "SET_BUDGET_PLAN":
+      return { ...state, budgetPlan: { ...EMPTY_BUDGET_PLAN, ...state.budgetPlan, ...action.changes } };
+    case "SET_WETLAND":
+      return { ...state, wetland: { ...EMPTY_WETLAND, ...state.wetland, ...action.changes } };
+    case "SET_PLAN_MODE":
+      return { ...state, planMode: action.mode };
+    case "SET_HYDROLOGY":
+      return { ...state, hydrology: { ...EMPTY_HYDROLOGY, ...state.hydrology, [action.key]: action.value } };
+    case "SET_GROUP_SKIPPED": {
+      // Skipping clears the column so stale numbers aren't used later.
+      const keys: HydrologyKey[] = action.group === "bod" ? ["bodIn", "bodOut"] : ["cIn", "cOut"];
+      const hydrology = { ...EMPTY_HYDROLOGY, ...state.hydrology };
+      if (action.skipped) for (const k of keys) hydrology[k] = "";
+      return {
+        ...state,
+        hydrology,
+        skippedGroups: { ...(state.skippedGroups ?? { bod: false, tp: false }), [action.group]: action.skipped },
+      };
+    }
+    case "SET_INFLOW_TYPE":
+      return { ...state, inflowType: action.value };
+    case "SET_OUTFLOW_TYPE":
+      return { ...state, outflowType: action.value };
+    case "SET_LAKE_INPUT":
+      return { ...state, [action.key]: action.value };
+    case "SET_DEPTH":
+      return { ...state, lakeDepth: action.depth };
     case "SET_PARAMETERS":
       return { ...state, parameters: action.parameters, placement: null };
     case "SET_PLACEMENT":
       return { ...state, placement: action.placement };
+    case "SET_TRAJECTORY_OVERRIDE": {
+      const trajectoryOverrides = { ...state.trajectoryOverrides, [action.key]: action.value ?? undefined };
+      if (action.value === null) delete trajectoryOverrides[action.key];
+      return { ...state, trajectoryOverrides };
+    }
+    case "SET_TRAJECTORY_OPEN":
+      // Closing also restores the panel, so it reopens beside the map.
+      return {
+        ...state,
+        trajectoryOpen: action.open,
+        trajectoryView: action.view ?? state.trajectoryView,
+        trajectoryMaximized: action.open && state.trajectoryMaximized,
+      };
+    case "SET_TRAJECTORY_MAXIMIZED":
+      return { ...state, trajectoryMaximized: action.maximized };
+    case "RESET_TRAJECTORY_OVERRIDES":
+      return { ...state, trajectoryOverrides: {} };
     case "SET_BASEMAP":
       return { ...state, basemap: action.basemap };
     case "RESET":

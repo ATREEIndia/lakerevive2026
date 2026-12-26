@@ -489,19 +489,25 @@ export default function MapView() {
     ]);
   }, [ready, features]);
 
-  // Live lake area and inlet/outlet proximity warnings.
+  // Live lake area. Only recomputed when the boundary changes, so a user-edited
+  // area survives moving inlets/outlets but resets when the lake is reshaped.
+  const lake = features.lake;
   useEffect(() => {
     let stale = false;
-    const lake = features.lake;
     (async () => {
       const areaM2 = lake ? await geodesicAreaM2(lake) : null;
-      const farPointIds = lake ? findFarPoints(lake, [...features.inlets, ...features.outlets]) : [];
-      if (!stale) dispatch({ type: "SET_MEASUREMENTS", measurements: { areaM2, farPointIds } });
+      if (!stale) dispatch({ type: "SET_MEASUREMENTS", measurements: { areaM2, measuredAreaM2: areaM2 } });
     })().catch(() => {});
     return () => {
       stale = true;
     };
-  }, [features, dispatch]);
+  }, [lake, dispatch]);
+
+  // Inlet/outlet proximity warnings.
+  useEffect(() => {
+    const farPointIds = lake ? findFarPoints(lake, [...features.inlets, ...features.outlets]) : [];
+    dispatch({ type: "SET_MEASUREMENTS", measurements: { farPointIds } });
+  }, [lake, features.inlets, features.outlets, dispatch]);
 
   // Floating islands (Step 4).
   const { placement } = state;

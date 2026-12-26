@@ -1,4 +1,4 @@
-import type { IslandResult } from "./calculations";
+import type { IslandResult } from "./islandSizing";
 import type { LakeFeatures, LakeParameters, MapPoint, PlacementResult, Ring } from "./types";
 
 // Builds the export file. GeoJSON (RFC 7946) wants closed rings with

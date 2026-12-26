@@ -1,4 +1,4 @@
-import { DEFAULT_TARGET_TP_MG_L } from "./calculations";
+import { DEFAULT_TARGET_TP_MG_L } from "./islandSizing";
 import type { LakeParameters } from "./types";
 
 // Labels, units and validation for the Step 3 form. Rename a field here and it

@@ -33,8 +33,10 @@ export interface LocationInfo {
 }
 
 export interface LakeMeasurements {
-  /** Geodesic area of the lake polygon in m², null while not computed. */
+  /** Lake area in m² used for calculations; the user may override the measured value. */
   areaM2: number | null;
+  /** Geodesic area of the lake polygon in m², null while not computed. */
+  measuredAreaM2: number | null;
   /** Inlets/outlets that are more than the tolerance away from the lake. */
   farPointIds: string[];
 }

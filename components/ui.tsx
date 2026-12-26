@@ -59,3 +59,98 @@ export function formatArea(areaM2: number): { hectares: string; squareMetres: st
     squareMetres: `${Math.round(areaM2).toLocaleString()} m²`,
   };
 }
+
+/** A card that opens and closes by clicking its header. Starts closed unless defaultOpen is set. */
+export function CollapsibleCard({
+  header,
+  defaultOpen = false,
+  className = "",
+  children,
+}: {
+  /** Always visible. Use inline elements only (it sits inside a <summary>). */
+  header: ReactNode;
+  defaultOpen?: boolean;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className={`rounded-xl border border-slate-200 bg-white shadow-sm ${className}`}>
+      <details open={defaultOpen} className="group">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-3 rounded-xl px-4 py-3 focus-visible:outline-2 focus-visible:outline-teal-600 [&::-webkit-details-marker]:hidden">
+          <span className="min-w-0 flex-1">{header}</span>
+          <span aria-hidden className="shrink-0 text-xs opacity-60 transition-transform group-open:rotate-180">
+            ▼
+          </span>
+        </summary>
+        {children}
+      </details>
+    </div>
+  );
+}
+
+/** Small uppercase title for a CollapsibleCard header. */
+export function CardTitle({ children }: { children: ReactNode }) {
+  return <span className="text-xs font-medium tracking-wide text-slate-500 uppercase">{children}</span>;
+}
+
+/** A numbered accordion section; locked sections can't be opened until earlier steps are done. */
+export function CollapsibleSection({
+  step,
+  title,
+  open,
+  done,
+  locked,
+  lockedHint,
+  onToggle,
+  children,
+}: {
+  step: number;
+  title: string;
+  open: boolean;
+  done: boolean;
+  locked: boolean;
+  lockedHint?: string;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  const panelId = `section-${title.replace(/\W+/g, "-").toLowerCase()}-panel`;
+  return (
+    <div
+      className={`rounded-2xl border-1 transition ${
+        locked ? "border-gray-200 bg-slate-50 opacity-60" : open ? "border-blue-400" : "border-gray-400"
+      }`}
+    >
+      <button
+        type="button"
+        onClick={onToggle}
+        disabled={locked}
+        aria-expanded={open}
+        aria-controls={panelId}
+        className="flex w-full items-center gap-2 p-2 text-left disabled:cursor-not-allowed"
+      >
+        <span
+          aria-hidden
+          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${
+            done ? "bg-green-600 text-white" : open ? "bg-blue-600 text-white" : "bg-gray-200 text-gray-600"
+          }`}
+        >
+          {done ? "✓" : step}
+        </span>
+        <span className="flex-1">
+          <span className="block text-sm font-bold text-gray-700">{title}</span>
+          {locked && lockedHint && <span className="block text-xs text-slate-500">{lockedHint}</span>}
+        </span>
+        {!locked && (
+          <span aria-hidden className={`text-xs text-gray-500 transition-transform ${open ? "rotate-180" : ""}`}>
+            ▼
+          </span>
+        )}
+      </button>
+      {open && !locked && (
+        <div id={panelId} className="flex flex-col gap-2 px-2 pb-2">
+          {children}
+        </div>
+      )}
+    </div>
+  );
+}

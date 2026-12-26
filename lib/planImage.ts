@@ -1,4 +1,4 @@
-import { ISLAND_SIDE_M, type IslandResult } from "./calculations";
+import { ISLAND_SIDE_M, type IslandResult } from "./islandSizing";
 
 // Composes a map screenshot with a summary footer into a downloadable PNG.
 // Colours match the map symbols in MapView.
