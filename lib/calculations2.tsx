@@ -7,20 +7,22 @@ import { collectPlannerInputs, lakeSelfAssimilation, type PlannerInputs } from "
 
 // Dummy inputs, used when testCalculations() is called without a state. Edit freely.
 const DUMMY_INPUTS: PlannerInputs = {
-    areaM2: 28000,
-    measuredAreaM2: 28000,
+    areaM2: 509448.47974,
+    measuredAreaM2: 509448.47974,
     depthM: 3,
     volumeM3: 84000, // area × depth; update it if you change either
     inletCount: 1,
     outletCount: 1,
     inflowType: 'Primary treated wastewater after screening and sedimenatation',
     outflowType: 'Seasonal outflow through surface discharge',
-    qIn: 120,
-    qOut: 10,
+    qIn: 0,
+    qOut: 0,
     tpIn: 12,
     tpOut: 5,
     bodIn: 50,
     bodOut: 20,
+    lakeBod: 30, // used only when qIn is 0
+    lakeTp: 2, // used only when qIn is 0
     wetlandType: "Floating islands",
     wetlandDepthM: 1,
     cwAvailableAreaM2: 1500,
@@ -69,6 +71,8 @@ export function runCalculations(inputs: PlannerInputs, biodiversityPct: number) 
         tpOut,
         bodIn,
         bodOut,
+        lakeBod, // lake BOD, entered only when there is no inflow (else 0)
+        lakeTp, // lake TP, entered only when there is no inflow (else 0)
 
         // Step 3: Water intervention
         wetlandType, // or null
@@ -226,13 +230,48 @@ export function runCalculations(inputs: PlannerInputs, biodiversityPct: number) 
     const nbsSufficient =
         cwAreaBudgetLed >= requiredCwArea * 0.25 && waterBudget >= 0; // adjust threshold to match your policy
 
+ const PERCOLATION_MM_PER_DAY = 12;
+
+        const fiArea_without_Qin=()=>{
+            const REMOVAL_PER_TP_sqm=FI_TP_RATE_G_PER_M2_DAY
+            const REMOVAL_PER_BOD_sqm=FI_BOD_RATE_G_PER_M2_DAY
+            const volumeL=depthM *areaM2 *1000
+            const percolation_lost=PERCOLATION_MM_PER_DAY
+            const outflow=areaM2 * percolation_lost
+            const HRT=Number((volumeL / outflow).toFixed(0))
+            const TARGET_SECHI_CONC=TARGET_TP
+            const load_in_lake_TP=lakeTp *volumeL /1000
+            const required_load_in_healthy_lake_TP=volumeL *TARGET_SECHI_CONC /1000
+            const removal_required_TP=load_in_lake_TP- required_load_in_healthy_lake_TP
+            const removal_perDay_TP=removal_required_TP / HRT
+            const fiArea_TP=removal_perDay_TP/REMOVAL_PER_TP_sqm
+        
+            const TARGET_CLASS_B_CONC=TARGET_BOD
+            const load_in_lake_BOD=lakeBod *volumeL /1000
+            const required_load_in_healthy_lake_BOD=load_in_lake_BOD *TARGET_CLASS_B_CONC /1000
+            const removal_required_BOD=load_in_lake_BOD- required_load_in_healthy_lake_BOD
+            const removal_perDay_BOD=removal_required_BOD / HRT
+            const fiArea_BOD=removal_perDay_BOD/REMOVAL_PER_BOD_sqm
+
+           
+
+            return {
+                volumeL, percolation_lost, outflow, HRT,
+                REMOVAL_PER_TP_sqm, TARGET_SECHI_CONC, load_in_lake_TP, required_load_in_healthy_lake_TP,
+                removal_required_TP, removal_perDay_TP, fiArea_TP,
+                REMOVAL_PER_BOD_sqm, TARGET_CLASS_B_CONC, load_in_lake_BOD, required_load_in_healthy_lake_BOD,
+                removal_required_BOD, removal_perDay_BOD, fiArea_BOD,
+                fiArea: Math.max(fiArea_BOD,fiArea_TP), // the area used: the larger of the two
+            }
+        }
+
+        
+
+
+
 
 
     return {
-        KLTP, LnTP, LaTP, LcwTP, CcwoutTP: CcwoutTP, kCwTp, Ccwout1TP,
-        LcwraaTP, CWaTP, LremTP, FIaTP, KLBOD, LnBOD, LaBOD, LcwBOD, CcwoutBOD,
-        kCwBod, Ccwout1BOD, LcwraaBOD, CWaBOD, LremBOD, FIaBOD, waterBudget, biodiversityBudget, cwPctBudgetLed, fiAreaRequired,
-        fiPctBudgetLed, nbsSufficient,
-        requiredCwArea, cwAreaBudgetLed, cwAreaTargetLed, fiAreaBudgetLed, fiAreaTargetLed
+        fiArea_without_Qin:fiArea_without_Qin()
     };
 }

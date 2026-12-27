@@ -495,7 +495,8 @@ export default function MapView() {
   useEffect(() => {
     let stale = false;
     (async () => {
-      const areaM2 = lake ? await geodesicAreaM2(lake) : null;
+      // Kept to 2 decimals, so the calculations use exactly the area shown in the Lake area box.
+      const areaM2 = lake ? Number((await geodesicAreaM2(lake)).toFixed(2)) : null;
       if (!stale) dispatch({ type: "SET_MEASUREMENTS", measurements: { areaM2, measuredAreaM2: areaM2 } });
     })().catch(() => {});
     return () => {
@@ -526,7 +527,7 @@ export default function MapView() {
             attributes: {
               number: island.number,
               inletIndex: island.inletIndex,
-              inlet: `Inlet ${island.inletIndex + 1}`,
+              inlet: features.inlets.length === 0 ? "None (no inflow)" : `Inlet ${island.inletIndex + 1}`,
               latitude: island.center[1].toFixed(6),
               longitude: island.center[0].toFixed(6),
             },
@@ -534,7 +535,7 @@ export default function MapView() {
       ),
     );
     mapHandle.current?.zoomToIslands();
-  }, [ready, placement, mapHandle]);
+  }, [ready, placement, mapHandle, features.inlets.length]);
 
   return (
     <div className="relative h-full w-full bg-slate-200">

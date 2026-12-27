@@ -2,12 +2,13 @@
 // Reruns the treatment model at a range of budgets; everything else stays as entered.
 
 import {
+  FI_BOD_RATE_G_PER_M2_DAY,
   TARGET_LAKE_BOD_MG_L,
   TARGET_LAKE_TP_MG_L,
+  bodBg,
   calculateTreatment,
   type PlannerInputs,
 } from "./calculations";
-import { FI_BOD_RATE_G_PER_M2_DAY, bodBg } from "./calculations2";
 
 const STEPS = 100;
 /** mg/L */
@@ -27,6 +28,10 @@ export interface BudgetPoint {
 }
 
 export interface BudgetSweep {
+  /** No inflow: only floating islands are considered. */
+  noInflow: boolean;
+  /** False when there is no inflow and no lake TP was entered; tp values are then meaningless. */
+  hasTp: boolean;
   /** The budget entered in the plan, ₹. */
   planned: number;
   /** Largest budget shown, ₹. Can be less than the planned budget. */
@@ -57,20 +62,22 @@ export function sweepBudget(inputs: PlannerInputs): BudgetSweep | null {
   const plan = run(planned);
   if (!plan || !Number.isFinite(plan.budgetLakeOutflowTp) || plan.budgetLakeOutflowTp < 0) return null;
 
-  const { bodIn, bodOut, qIn, qOut, volumeM3 } = inputs;
+  const { bodIn, bodOut, qIn, qOut, volumeM3, lakeTp, lakeBod } = inputs;
+  const noInflow = qIn <= 0;
+  const hasTp = !noInflow || lakeTp > 0;
   const { KLBOD, kCwBod } = plan.values;
   const bodLoss = KLBOD * volumeM3 + qOut;
-  const hasBod = bodIn > 0 && bodOut > 0 && bodLoss > 0;
+  const hasBod = noInflow ? lakeBod > 0 : bodIn > 0 && bodOut > 0 && bodLoss > 0;
 
   const at = (capital: number): BudgetPoint => {
     const r = run(capital) ?? plan;
-    // Same steady-state balance the model uses for TP.
+    // With inflow: the same steady-state balance the model uses for TP. Without: the model gives lake BOD itself.
     const wetlandOut = bodIn > bodBg ? bodBg + (bodIn - bodBg) * Math.exp((-kCwBod * r.budgetCwArea) / qIn) : bodIn;
     const bodLoad = Math.max(0, wetlandOut * qIn - r.budgetFiArea * FI_BOD_RATE_G_PER_M2_DAY);
     return {
       capital,
       tp: r.budgetLakeOutflowTp,
-      bod: hasBod ? bodLoad / bodLoss : null,
+      bod: !hasBod ? null : (r.budgetLakeBod ?? bodLoad / bodLoss),
       wetlandM2: r.budgetCwArea,
       islandsM2: r.budgetFiArea,
       tpRemovedKgPerYear: r.tpRemovedKgPerYear,
@@ -95,10 +102,12 @@ export function sweepBudget(inputs: PlannerInputs): BudgetSweep | null {
     return high;
   };
   // Met when it matches the target at the two decimals shown; the model rounds some loads.
-  const tpTargetBudget = smallestBudget((p) => p.tp <= TARGET_LAKE_TP_MG_L + TARGET_TOLERANCE);
+  const tpTargetBudget = !hasTp ? null : smallestBudget((p) => p.tp <= TARGET_LAKE_TP_MG_L + TARGET_TOLERANCE);
   const bodTargetBudget = hasBod ? smallestBudget((p) => (p.bod ?? Infinity) <= TARGET_LAKE_BOD_MG_L + TARGET_TOLERANCE) : null;
 
   return {
+    noInflow,
+    hasTp,
     planned,
     max,
     points: Array.from({ length: STEPS + 1 }, (_, i) => at((max * i) / STEPS)),

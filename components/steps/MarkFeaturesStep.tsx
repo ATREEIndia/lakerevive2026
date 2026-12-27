@@ -1,6 +1,6 @@
 "use client";
 
-import { INFLOW_TYPES, OUTFLOW_TYPES, useLake, type InflowType, type OutflowType } from "@/context/LakeContext";
+import { INFLOW_TYPES, OUTFLOW_TYPES, hasInflow, hasOutflow, useLake, type InflowType, type OutflowType } from "@/context/LakeContext";
 import { POINT_TOLERANCE_M } from "@/lib/constants";
 import type { FeatureKind } from "@/lib/types";
 import { Alert, Button, Card, CollapsibleSection, StepFooter, StepHeading, formatArea } from "../ui";
@@ -49,12 +49,13 @@ export default function MarkFeaturesStep() {
   const dryInflow = state.dryInflow ?? "";
   const dryOutflow = state.dryOutflow ?? "";
   const lakeVolume = state.lakeVolume ?? "";
-  const showDryInflow = inflowType !== "" && inflowType !== "No inflow";
-  const showDryOutflow = outflowType !== "" && outflowType !== "No surface discharge";
+  // The type is picked first; points and the rate are asked for only when there is flow.
+  const hasInflowHere = hasInflow(inflowType);
+  const hasOutflowHere = hasOutflow(outflowType);
   const volumeError = numberError(lakeVolume);
   // Volume defaults to area × depth; an empty stored value means "use the default".
-  // Uses the area as shown in the area box (whole m²), so the default matches what the user sees.
-  const shownAreaM2 = measurements.areaM2 !== null ? Math.round(measurements.areaM2) : null;
+  // Uses the area as shown in the area box (2 decimals), so the default matches what the user sees.
+  const shownAreaM2 = measurements.areaM2 !== null ? Number(measurements.areaM2.toFixed(2)) : null;
   const defaultVolume =
     shownAreaM2 !== null && shownAreaM2 > 0 && depthValid
       ? String(Math.round(shownAreaM2 * depthValue * 100) / 100)
@@ -63,9 +64,9 @@ export default function MarkFeaturesStep() {
   // Draft keeps the box editable while focused, so clearing it doesn't snap back to the default mid-typing.
   const [volumeDraft, setVolumeDraft] = useState<string | null>(null);
   const volumeInput = volumeDraft ?? (lakeVolume.trim() !== "" ? lakeVolume : defaultVolume);
-  // A dry weather rate is needed only while its box is shown.
-  const dryInflowOk = !showDryInflow || (dryInflow.trim() !== "" && numberError(dryInflow) === null);
-  const dryOutflowOk = !showDryOutflow || (dryOutflow.trim() !== "" && numberError(dryOutflow) === null);
+  // Dry weather rates are optional: an empty box counts as 0 in the calculations.
+  const dryInflowOk = !hasInflowHere || numberError(dryInflow) === null;
+  const dryOutflowOk = !hasOutflowHere || numberError(dryOutflow) === null;
 
   const counts: Record<FeatureKind, number> = {
     lake: features.lake ? 1 : 0,
@@ -78,10 +79,10 @@ export default function MarkFeaturesStep() {
   };
   const hasAnything =counts.lake + counts.inlet + counts.outlet > 0;
 
-  // Sections unlock in order: lake boundary → inlets/inflow → outlets/outflow.
+  // Sections unlock in order: lake boundary → inflow/inlets → outflow/outlets.
   const lakeDone = features.lake !== null && pendingLake === null;
-  const inletDone = features.inlets.length > 0 && inflowType !== "" && dryInflowOk;
-  const outletDone = features.outlets.length > 0 && outflowType !== "" && dryOutflowOk;
+  const inletDone = inflowType !== "" && (!hasInflowHere || features.inlets.length > 0) && dryInflowOk;
+  const outletDone = outflowType !== "" && (!hasOutflowHere || features.outlets.length > 0) && dryOutflowOk;
   const unlocked: Record<SectionId, boolean> = { lake: true, inlet: lakeDone, outlet: lakeDone && inletDone };
   const firstIncomplete: SectionId = !lakeDone ? "lake" : !inletDone ? "inlet" : "outlet";
   const [openSection, setOpenSection] = useState<SectionId | null>(firstIncomplete);
@@ -92,7 +93,7 @@ export default function MarkFeaturesStep() {
     const prev = prevDone.current;
     if (!prev.lakeDone && lakeDone) setOpenSection(inletDone ? "outlet" : "inlet");
     // Don't jump away while the user is typing the dry weather inflow; the Next button handles that case.
-    else if (!prev.inletDone && inletDone && lakeDone && !showDryInflow) setOpenSection("outlet");
+    else if (!prev.inletDone && inletDone && lakeDone && !hasInflowHere) setOpenSection("outlet");
     else if (openSection && !unlocked[openSection]) setOpenSection(firstIncomplete);
     prevDone.current = { lakeDone, inletDone };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -105,11 +106,10 @@ export default function MarkFeaturesStep() {
     setOpenSection((cur) => (cur === id ? null : id));
   };
 
-  // Outlets are optional, so an outlet section with no outlets placed also counts as finished.
   const sectionFinished: Record<SectionId, boolean> = {
     lake: lakeDone,
     inlet: inletDone,
-    outlet: outletDone || features.outlets.length === 0,
+    outlet: outletDone,
   };
   const collapseFinishedSection = () => {
     if (openSection && lakeDone && inletDone && sectionFinished[openSection]) {
@@ -118,7 +118,7 @@ export default function MarkFeaturesStep() {
     }
   };
   const canContinue =
-    features.lake !== null && features.inlets.length > 0 && depthValid && dryInflowOk && dryOutflowOk;
+    features.lake !== null && inletDone && outletDone && depthValid;
 
   const nameOf = (id: string) => {
     const inlet = features.inlets.findIndex((p) => p.id === id);
@@ -127,14 +127,17 @@ export default function MarkFeaturesStep() {
   };
   const selectedName = selected && (selected.kind === "lake" ? "Lake boundary" : nameOf(selected.id));
   const area = measurements.areaM2 !== null ? formatArea(measurements.areaM2) : null;
-  const measuredArea = measurements.measuredAreaM2 !== null ? formatArea(measurements.measuredAreaM2) : null;
+  const measuredArea =
+    measurements.measuredAreaM2 !== null
+      ? `${measurements.measuredAreaM2.toLocaleString(undefined, { maximumFractionDigits: 2 })} m²`
+      : null;
   const areaEdited =
     measurements.areaM2 !== null &&
     measurements.measuredAreaM2 !== null &&
-    Math.round(measurements.areaM2) !== Math.round(measurements.measuredAreaM2);
+    measurements.areaM2.toFixed(2) !== measurements.measuredAreaM2.toFixed(2);
   // Raw text while typing, so partial input like "" or "12." isn't overwritten.
   const [areaDraft, setAreaDraft] = useState<string | null>(null);
-  const areaInput = areaDraft ?? (measurements.areaM2 !== null ? String(Math.round(measurements.areaM2)) : "");
+  const areaInput = areaDraft ?? (measurements.areaM2 !== null ? String((measurements.areaM2).toFixed(2)) : "");
 
   return (
     <div>
@@ -200,13 +203,37 @@ export default function MarkFeaturesStep() {
         {/* Inlet */}
         <CollapsibleSection
           step={2}
-          title="Inlet and Inflow"
+          title="Inflow and Inlets"
           open={openSection === "inlet"}
           done={inletDone}
           locked={!unlocked.inlet}
           lockedHint="Finish the lake boundary first"
           onToggle={() => toggleSection("inlet")}
         >
+          <label htmlFor="inflow-type" className="text-xs font-medium text-slate-700">
+              Inflow type
+            </label>
+          <div className={`w-full px-2 border p-2  rounded-xl ${inflowType.length<2?'border-blue-800 border-2 bg-blue-50':'border-gray-500'}`}>
+
+              <select
+                id="inflow-type"
+                value={inflowType}
+                onFocus={stopDrawing}
+                onChange={(e) => {
+                  const value = e.target.value as InflowType;
+                  dispatch({ type: "SET_INFLOW_TYPE", value });
+                  // Go straight to marking the inlets when there is inflow.
+                  if (hasInflow(value) && features.inlets.length === 0) dispatch({ type: "SET_TOOL", tool: "inlet" });
+                  // Nothing to mark without inflow, so move on.
+                  if (!hasInflow(value)) setOpenSection("outlet");
+                }}
+                className="text-xs w-full px-4 ring-0 outline-0 "
+              >
+                <option value="" disabled>Select inflow type…</option>
+                {INFLOW_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
+              </select>
+            </div>
+          {hasInflowHere && (
           <button
             type="button"
             aria-pressed={activeTool === "inlet"}
@@ -216,7 +243,7 @@ export default function MarkFeaturesStep() {
             <div className="flex flex-col gap-2 p-2 text-xs items-start">
               <span className="block font-bold text-slate-900 ">Inlet</span>
               <span className=" text-xs  text-slate-900 text-start flex-1   ">
-                {activeTool === 'inlet' ? "Drawing... Click to stop" : "Click to add water entry points."}
+                {activeTool === 'inlet' ? "Click the map where water enters. Click here to stop" : "Click to mark where water enters the lake."}
               </span>
             </div>
             <div className=" flex justify-end  flex-1 ">
@@ -224,38 +251,20 @@ export default function MarkFeaturesStep() {
             </div>
 
           </button>
-          {counts['inlet'] > 0 && (
-            <label htmlFor="inflow-type" className="text-xs font-medium text-slate-700">
-              Inflow type
-            </label>
           )}
-          {counts['inlet'] > 0 &&
-            <div className={`w-full px-2 border p-2  rounded-xl ${inflowType.length<2?'border-blue-800 border-2 bg-blue-50':'border-gray-500'}`}>
-
-              <select
-                id="inflow-type"
-                value={inflowType}
-                onFocus={stopDrawing}
-                onChange={(e) => dispatch({ type: "SET_INFLOW_TYPE", value: e.target.value as InflowType })}
-                className="text-xs w-full px-4 ring-0 outline-0 "
-              >
-                <option value="" disabled>Select inflow type…</option>
-                {INFLOW_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
-              </select>
-            </div>}
-          {counts['inlet'] > 0 && showDryInflow && (
+          {counts['inlet'] > 0 && hasInflowHere && (
             <LabelledNumber
               id="dry-inflow"
-              label="Dry weather inflow rate"
+              label="Dry weather inflow rate (0 if left empty)"
               unit="m³/d"
               value={dryInflow}
               onFocus={stopDrawing}
               onChange={(value) => dispatch({ type: "SET_LAKE_INPUT", key: "dryInflow", value })}
             />
           )}
-          {counts['inlet'] > 0 && showDryInflow && (
+          {counts['inlet'] > 0 && hasInflowHere && (
             <div className="flex justify-end pt-1">
-              <Button variant="secondary" disabled={!inletDone} onClick={() => setOpenSection("outlet")}>
+              <Button variant="secondary" disabled={!inletDone} onClick={() => { stopDrawing(); setOpenSection("outlet"); }}>
                 Next →
               </Button>
             </div>
@@ -265,13 +274,34 @@ export default function MarkFeaturesStep() {
         {/* Outlet */}
         <CollapsibleSection
           step={3}
-          title="Outlet and Outflow ( if any)"
+          title="Outflow and Outlets"
           open={openSection === "outlet"}
           done={outletDone}
           locked={!unlocked.outlet}
-          lockedHint="Add an inlet and pick its inflow type first"
+          lockedHint="Finish the inflow section first"
           onToggle={() => toggleSection("outlet")}
         >
+          <label htmlFor="outflow-type" className="text-xs font-medium text-slate-700">
+              Outflow type
+            </label>
+          <div className={`w-full px-2 border p-2  rounded-xl ${outflowType === "" ? 'border-blue-800 border-2 bg-blue-50' : 'border-gray-500'}`}>
+
+              <select
+                id="outflow-type"
+                value={outflowType}
+                onFocus={stopDrawing}
+                onChange={(e) => {
+                  const value = e.target.value as OutflowType;
+                  dispatch({ type: "SET_OUTFLOW_TYPE", value });
+                  if (hasOutflow(value) && features.outlets.length === 0) dispatch({ type: "SET_TOOL", tool: "outlet" });
+                }}
+                className="text-xs w-full px-4 ring-0 outline-0 "
+              >
+                <option value="" disabled>Select outflow type…</option>
+                {OUTFLOW_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
+              </select>
+            </div>
+          {hasOutflowHere && (
           <button
             type="button"
             aria-pressed={activeTool === "outlet"}
@@ -281,7 +311,7 @@ export default function MarkFeaturesStep() {
             <div className="flex flex-col gap-2 p-2 text-xs items-start">
               <span className="block font-bold text-slate-900 ">Outlet</span>
               <span className=" text-xs  text-slate-900 text-start flex-1   ">
-                {activeTool === 'outlet' ? "Drawing... Click to stop" : "Click to add water exit points."}
+                {activeTool === 'outlet' ? "Click the map where water leaves. Click here to stop" : "Click to mark where water leaves the lake."}
               </span>
             </div>
             <div className=" flex justify-end  flex-1 ">
@@ -289,29 +319,11 @@ export default function MarkFeaturesStep() {
             </div>
 
           </button>
-          {counts['outlet'] > 0 && (
-            <label htmlFor="outflow-type" className="text-xs font-medium text-slate-700">
-              Outflow type
-            </label>
           )}
-          {counts['outlet'] > 0 &&
-            <div className="w-full px-2 border p-2 border-gray-500 rounded-xl">
-
-              <select
-                id="outflow-type"
-                value={outflowType}
-                onFocus={stopDrawing}
-                onChange={(e) => dispatch({ type: "SET_OUTFLOW_TYPE", value: e.target.value as OutflowType })}
-                className="text-xs w-full px-4 ring-0 outline-0 "
-              >
-                <option value="" disabled>Select outflow type…</option>
-                {OUTFLOW_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
-              </select>
-            </div>}
-          {counts['outlet'] > 0 && showDryOutflow && (
+          {counts['outlet'] > 0 && hasOutflowHere && (
             <LabelledNumber
               id="dry-outflow"
-              label="Dry weather outflow rate"
+              label="Dry weather outflow rate (0 if left empty)"
               unit="m³/d"
               value={dryOutflow}
               onFocus={stopDrawing}
@@ -445,7 +457,7 @@ export default function MarkFeaturesStep() {
             </div>
             <p className="mt-1 text-sm text-slate-500">
               {area.hectares}
-              {areaEdited && measuredArea && <> · edited (map: {measuredArea.squareMetres})</>}
+              {areaEdited && measuredArea && <> · edited (map: {measuredArea})</>}
             </p>
           </div>
         ) : (
@@ -583,13 +595,19 @@ export default function MarkFeaturesStep() {
             <span className="text-xs text-slate-500">
               {!features.lake
                 ? "Draw the lake boundary"
-                : features.inlets.length === 0
-                  ? "Add at least one inlet"
-                  : !dryInflowOk
-                    ? "Enter the dry weather inflow rate"
-                    : !dryOutflowOk
-                      ? "Enter the dry weather outflow rate"
-                      : "Enter the lake depth"}
+                : inflowType === ""
+                  ? "Select the inflow type"
+                  : hasInflowHere && features.inlets.length === 0
+                    ? "Mark at least one inlet"
+                    : !dryInflowOk
+                      ? "Check the dry weather inflow rate"
+                      : outflowType === ""
+                        ? "Select the outflow type"
+                        : hasOutflowHere && features.outlets.length === 0
+                          ? "Mark at least one outlet"
+                          : !dryOutflowOk
+                            ? "Check the dry weather outflow rate"
+                            : "Enter the lake depth"}
             </span>
           )}
           <Button variant="primary" disabled={!canContinue} onClick={() => dispatch({ type: "GO_TO_STEP", step: 3 })}>

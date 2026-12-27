@@ -19,7 +19,8 @@ const inr = (value: number) => `₹${Math.round(value).toLocaleString("en-IN")}`
 /** Results of the treatment model (constructed wetland + floating islands). */
 export default function TreatmentResults() {
   const { state } = useLake();
-  const outcome = calculateTreatment(collectPlannerInputs(state));
+  const inputs = collectPlannerInputs(state);
+  const outcome = calculateTreatment(inputs);
 
   if (!outcome.ok) {
     return (
@@ -31,11 +32,12 @@ export default function TreatmentResults() {
   }
   const r = outcome.result;
   const v = r.values;
+  const noInflow = inputs.qIn <= 0;
 
   return (
     <div className="space-y-4">
       <DebugPanel values={outcome.debug} />
-      <Headline r={r} />
+      <Headline r={r} lakeToday={noInflow ? { tp: inputs.lakeTp, bod: inputs.lakeBod } : null} />
 
       {/* {r.warnings.length > 0 && (
         <div className="space-y-2">
@@ -65,6 +67,8 @@ export default function TreatmentResults() {
         <Row label="Load left for islands (LremBOD)" value={`${num(v.LremBOD)} g/day`} />
       </Section> */}
 
+      {/* Without inflow only floating islands are considered. */}
+      {!noInflow && (
       <Section title="Constructed wetland">
         <Row label="Area needed for TP (CWaTP)" value={`${num(v.CWaTP)} m²`} />
         <Row label="Area needed for BOD (CWaBOD)" value={`${num(v.CWaBOD)} m²`} />
@@ -77,13 +81,14 @@ export default function TreatmentResults() {
         <Row label={`HRT check (≥ ${MIN_HRT_DAYS} days)`} value={<Check ok={r.hrtValid} />} />
         <Row label="Combined" value={<Check ok={r.cwValid} />} />
       </Section>
+      )}
 
       <Section title="Floating islands">
-        <Row label="Area needed for TP (FIaTP)" value={`${num(v.FIaTP)} m²`} />
-        <Row label="Area needed for BOD (FIaBOD)" value={`${num(v.FIaBOD)} m²`} />
+        <Row label="Area needed for TP (FIaTP)" value={noInflow && inputs.lakeTp <= 0 ? "Lake TP not entered" : `${num(r.fiAreaTp)} m²`} />
+        <Row label="Area needed for BOD (FIaBOD)" value={noInflow && inputs.lakeBod <= 0 ? "Lake BOD not entered" : `${num(r.fiAreaBod)} m²`} />
         <Row label="Islands needed (2 m × 2 m)" value={num(r.fiCount)} />
         <Row label="Island area" value={`${num(r.fiArea)} m² · ${num(r.fiAreaPct, 1)}% of lake`} />
-        <Row label="Wetland + islands" value={`${num(r.totalAreaPct, 1)}% of lake`} />
+        {!noInflow && <Row label="Wetland + islands" value={`${num(r.totalAreaPct, 1)}% of lake`} />}
       </Section>
 
       {/* <Section title={r.budget === null ? "Cost" : "Cost and budget"}>
@@ -135,13 +140,17 @@ function DebugPanel({ values }: { values: DebugValues }) {
   );
 }
 
-function Headline({ r }: { r: TreatmentResult }) {
+/** lakeToday: the lake values entered, mg/L (0 when left empty); only given when there is no inflow. */
+function Headline({ r, lakeToday }: { r: TreatmentResult; lakeToday: { tp: number; bod: number } | null }) {
+  const noInflow = lakeToday !== null;
+  const after = (today: number, value: number | null) => (today > 0 && value !== null ? `${num(value, 1)} mg/L` : "Not entered");
   const tone =
     r.nbsPossible === false || !r.values.nbsSufficient || !r.cwValid
       ? "from-amber-600 to-orange-700"
       : "from-teal-600 to-sky-700";
-  const verdict =
-    r.nbsPossible === false || !r.values.nbsSufficient
+  const verdict = noInflow && r.fiCount === 0
+    ? "No treatment needed"
+    : r.nbsPossible === false || !r.values.nbsSufficient
       ? "NbS is not possible"
       : r.nbsPossible === null
         ? "Nature-based solution"
@@ -154,6 +163,13 @@ function Headline({ r }: { r: TreatmentResult }) {
         <>
           <span className="block text-sm text-white/80">Verdict</span>
           <span className="mt-1 block text-2xl font-semibold">{verdict}</span>
+          {noInflow && (
+            <span className="mt-1 block text-xs text-white/90">
+              {r.fiCount === 0
+                ? "The lake values entered already meet the targets."
+                : "No inflow was entered, so only floating islands are considered."}
+            </span>
+          )}
           {!r.values.nbsSufficient && (
             <span className="mt-1 block text-xs text-white/90">
               The available land covers less than a quarter of the wetland area needed.
@@ -168,10 +184,12 @@ function Headline({ r }: { r: TreatmentResult }) {
       }
     >
       <dl className="mx-4 grid grid-cols-2 gap-3 border-t border-white/20 pt-3 pb-4">
-        <div>
-          <dt className="text-xs text-white/80">Wetland</dt>
-          <dd className="text-lg font-semibold tabular-nums">{num(r.cwArea)} m²</dd>
-        </div>
+        {!noInflow && (
+          <div>
+            <dt className="text-xs text-white/80">Wetland</dt>
+            <dd className="text-lg font-semibold tabular-nums">{num(r.cwArea)} m²</dd>
+          </div>
+        )}
         <div>
           <dt className="text-xs text-white/80">Floating islands</dt>
           <dd className="text-lg font-semibold tabular-nums">{num(r.fiCount)}</dd>
@@ -180,10 +198,23 @@ function Headline({ r }: { r: TreatmentResult }) {
           <dt className="text-xs text-white/80">Area of lake used</dt>
           <dd className="text-lg font-semibold tabular-nums">{num(r.totalAreaPct, 1)}%</dd>
         </div>
-        <div>
-          <dt className="text-xs text-white/80">Lake TP after works</dt>
-          <dd className="text-lg font-semibold tabular-nums">{num(r.budgetLakeOutflowTp, 1)} mg/L</dd>
-        </div>
+        {lakeToday ? (
+          <>
+            <div>
+              <dt className="text-xs text-white/80">Lake BOD after works</dt>
+              <dd className="text-lg font-semibold tabular-nums">{after(lakeToday.bod, r.budgetLakeBod)}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-white/80">Lake TP after works</dt>
+              <dd className="text-lg font-semibold tabular-nums">{after(lakeToday.tp, r.budgetLakeOutflowTp)}</dd>
+            </div>
+          </>
+        ) : (
+          <div>
+            <dt className="text-xs text-white/80">Lake TP after works</dt>
+            <dd className="text-lg font-semibold tabular-nums">{num(r.budgetLakeOutflowTp, 1)} mg/L</dd>
+          </div>
+        )}
       </dl>
     </CollapsibleCard>
   );

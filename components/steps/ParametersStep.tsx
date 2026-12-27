@@ -22,6 +22,7 @@ import { MdMoney } from "react-icons/md";
 import { FiTarget } from "react-icons/fi";
 import type { IconType } from "react-icons";
 import {
+  collectPlannerInputs,
   isConstructedWetland,
   slrBudgetOf,
   WETLAND_DEPTH_RANGE_M,
@@ -56,6 +57,12 @@ const CONCENTRATION_GROUPS: { id: "bod" | "tp"; title: string; fields: [FieldDef
       { key: "cOut", label: "Cout", unit: "mg/L", help: "Total phosphorus (TP) concentration of the water leaving the lake." },
     ],
   },
+];
+
+/** Shown instead of the Cin/Cout pairs when there is no inflow. The model's Cout is the lake's own concentration. */
+const LAKE_FIELDS: (FieldDef & { group: "bod" | "tp" })[] = [
+  { key: "bodOut", group: "bod", label: "Lake BOD", unit: "mg/L", help: "Biochemical oxygen demand (BOD) of the water in the lake." },
+  { key: "cOut", group: "tp", label: "Lake TP", unit: "mg/L", help: "Total phosphorus (TP) concentration of the water in the lake." },
 ];
 
 const HYDROLOGY_KEYS: HydrologyKey[] = [...FLOW_FIELDS, ...CONCENTRATION_GROUPS.flatMap((g) => g.fields)].map((f) => f.key);
@@ -122,8 +129,11 @@ export default function ParametersStep() {
   const pairs = CONCENTRATION_GROUPS.map((g) => (skippedGroups[g.id] ? "skipped" : pairState(g)));
   // Every column must be filled or explicitly skipped, and at least one must be filled.
   // Qin/Qout aren't required here while their inputs are hidden.
-  const hydrologyDone =
-    HYDROLOGY_KEYS.every((k) => hydrologyError(hydrology[k] ?? "") === null) &&
+  const noInflow = collectPlannerInputs(state).qIn <= 0;
+  const hydrologyDone = noInflow
+    ? LAKE_FIELDS.every((f) => hydrologyError(hydrology[f.key] ?? "") === null) &&
+      LAKE_FIELDS.some((f) => Number(hydrology[f.key]) > 0)
+    : HYDROLOGY_KEYS.every((k) => hydrologyError(hydrology[k] ?? "") === null) &&
     pairs.includes("complete") &&
     pairs.every((p, i) => p === "complete" || skippedGroups[CONCENTRATION_GROUPS[i].id]);
   const plan = state.budgetPlan ?? EMPTY_BUDGET_PLAN;
@@ -136,8 +146,10 @@ export default function ParametersStep() {
     planMode === "target" ||
     (slrBudgetOf(plan) !== null &&
       pctOk(plan.islandAreaPct) &&
-      wetland.type !== "" &&
-      (!needsWetland ||
+      // Without inflow only floating islands are considered, so there is no type to pick.
+      (noInflow || wetland.type !== "") &&
+      (noInflow ||
+        !needsWetland ||
         (wetland.availableArea.trim() !== "" &&
           hydrologyError(wetland.availableArea) === null &&
           Number(wetland.depth) > 0 &&
@@ -196,12 +208,14 @@ export default function ParametersStep() {
     //   </StepFooter>
     // </form>
     <div>
-      <StepHeading title="Water-quality parameters">Enter the lake's hydrology used to size the treatment.</StepHeading>
+      <StepHeading title="Water-quality parameters">
+        {noInflow ? "Enter the water quality of the lake." : "Enter the lake's hydrology used to size the treatment."}
+      </StepHeading>
 
       <div className="space-y-2">
       <CollapsibleSection
         step={1}
-        title="Hydrology"
+        title={noInflow ? "Lake water quality" : "Hydrology"}
         open={openSection === "hydrology"}
         done={hydrologyDone}
         locked={false}
@@ -217,6 +231,31 @@ export default function ParametersStep() {
             onChange={(value) => dispatch({ type: "SET_HYDROLOGY", key: field.key, value })}
           />
         ))} */}
+        {noInflow ? (
+        <>
+        <p className="text-xs text-slate-500">
+          No inflow rate was entered, so only the lake&apos;s own values are needed. Enter BOD, TP, or both.
+        </p>
+        <div className="grid grid-cols-2 gap-2">
+          {LAKE_FIELDS.map((field) => (
+            <NumberField
+              key={field.key}
+              id={`field-lake-${field.key}`}
+              label={field.label}
+              unit={field.unit}
+              help={field.help}
+              value={hydrology[field.key] ?? ""}
+              onChange={(value) => {
+                // A value typed here means the pollutant is no longer skipped.
+                if (skippedGroups[field.group]) dispatch({ type: "SET_GROUP_SKIPPED", group: field.group, skipped: false });
+                dispatch({ type: "SET_HYDROLOGY", key: field.key, value });
+              }}
+            />
+          ))}
+        </div>
+        </>
+        ) : (
+        <>
         <p className="text-xs text-slate-500">Enter Cin and Cout for BOD, TP, or both. Skip the one you don&apos;t have.</p>
         <div className="grid grid-cols-2 gap-2">
           {CONCENTRATION_GROUPS.map((group, i) => {
@@ -282,6 +321,8 @@ export default function ParametersStep() {
             );
           })}
         </div>
+        </>
+        )}
         <NextButton disabled={!hydrologyDone} onClick={() => setOpenSection("plan")} />
       </CollapsibleSection>
 
@@ -291,7 +332,7 @@ export default function ParametersStep() {
         open={openSection === "plan"}
         done={planDone}
         locked={!unlocked.plan}
-        lockedHint="Fill in the hydrology first"
+        lockedHint={noInflow ? "Fill in the lake water quality first" : "Fill in the hydrology first"}
         onToggle={() => toggleSection("plan")}
       >
         <div role="radiogroup" aria-label="Plan mode" className="grid grid-cols-2 gap-3">
@@ -318,6 +359,7 @@ export default function ParametersStep() {
 
         {planMode === "budget" && (
           <BudgetPlanFields
+            islandsOnly={noInflow}
             plan={state.budgetPlan ?? EMPTY_BUDGET_PLAN}
             onChange={(changes) => dispatch({ type: "SET_BUDGET_PLAN", changes })}
             wetland={wetland}
@@ -334,7 +376,7 @@ export default function ParametersStep() {
         <div className="flex items-center gap-3">
           {!formComplete && (
             <span className="max-w-48 text-right text-xs text-slate-500">
-              {!hydrologyDone ? "Complete the hydrology" : "Complete the plan"}
+              {!hydrologyDone ? (noInflow ? "Enter Lake BOD or Lake TP" : "Complete the hydrology") : "Complete the plan"}
             </span>
           )}
           <Button variant="primary" disabled={!formComplete} onClick={() => dispatch({ type: "GO_TO_STEP", step: 4 })}>
@@ -359,11 +401,14 @@ function NextButton({ disabled, onClick }: { disabled: boolean; onClick: () => v
 
 /** Inputs shown under the plan-mode cards when "Budget based" is selected. */
 function BudgetPlanFields({
+  islandsOnly,
   plan,
   onChange,
   wetland,
   onWetlandChange,
 }: {
+  /** No inflow: floating islands are the only water intervention. */
+  islandsOnly: boolean;
   plan: BudgetPlan;
   onChange: (changes: Partial<BudgetPlan>) => void;
   wetland: WetlandValues;
@@ -420,14 +465,18 @@ function BudgetPlanFields({
       /> */}
       <div className="text-xs">
         <p className="font-medium text-slate-700">Type of water intervention</p>
+        {islandsOnly && (
+          <p className="mt-0.5 text-slate-500">No inflow was entered, so only floating islands are considered.</p>
+        )}
         <ImageChoice
           label="Type of water intervention"
-          options={WETLAND_TYPES}
-          value={wetland.type}
-          onChange={(type) => onWetlandChange({ type })}
+          options={islandsOnly ? (["Floating islands"] as const) : WETLAND_TYPES}
+          value={islandsOnly ? "Floating islands" : wetland.type}
+          // The type picked earlier is kept for if an inflow is entered later.
+          onChange={(type) => !islandsOnly && onWetlandChange({ type })}
         />
       </div>
-      {isConstructedWetland(wetland.type) && (
+      {!islandsOnly && isConstructedWetland(wetland.type) && (
         <>
           <NumberField
             label="Area available for Constructed Wetland"

@@ -12,9 +12,21 @@
 // - With works: the same growing load passes the wetland (k-C* model) and the
 //   floating islands, whose performance ramps up linearly over the
 //   establishment period.
+//
+// With no inflow (Qin = 0) water leaves only by percolation. The lake is taken to stay at
+// today's level without works, so the same equation runs with the percolation rate as the
+// flow and today's lake concentration as its load. Only floating islands are considered.
 
-import { FI_AREA_M2, type PlannerInputs, type TreatmentResult } from "./calculations";
-import { FI_BOD_RATE_G_PER_M2_DAY, FI_TP_RATE_G_PER_M2_DAY, bodBg, tpBg } from "./calculations2";
+import {
+  FI_AREA_M2,
+  FI_BOD_RATE_G_PER_M2_DAY,
+  FI_TP_RATE_G_PER_M2_DAY,
+  bodBg,
+  percolationM3PerDay,
+  tpBg,
+  type PlannerInputs,
+  type TreatmentResult,
+} from "./calculations";
 
 export const TRAJECTORY_YEARS = 10;
 const STEPS_PER_YEAR = 12;
@@ -59,6 +71,8 @@ export interface TrajectoryResult {
   values: TrajectoryValues;
   /** Monthly points from year 0 to year 10. */
   points: TrajectoryPoint[];
+  /** False when there is no inflow and no lake TP was entered. */
+  tpAvailable: boolean;
   bodAvailable: boolean;
   /** Lake response time (V / (k·V + Qout)), days. */
   tpResponseDays: number;
@@ -73,7 +87,8 @@ export function trajectoryDefaults(inputs: PlannerInputs, r: TreatmentResult): T
     bodIn: inputs.bodIn,
     cwAreaM2: Math.round(r.budgetCwArea),
     islandCount: Math.floor(r.budgetFiArea / FI_AREA_M2 + 1e-9),
-    loadGrowthPct: DEFAULT_LOAD_GROWTH_PCT,
+    // Without inflow there is no inflow load to grow.
+    loadGrowthPct: inputs.qIn > 0 ? DEFAULT_LOAD_GROWTH_PCT : 0,
     establishYears: DEFAULT_ESTABLISH_YEARS,
   };
 }
@@ -95,8 +110,12 @@ export function projectTrajectory(
     const v = overrides[key];
     if (v !== undefined && Number.isFinite(v)) values[key] = v;
   }
-  const qIn = Math.max(0, values.qIn);
-  const cwArea = Math.max(0, values.cwAreaM2);
+  const noInflow = inputs.qIn <= 0;
+  const percolation = percolationM3PerDay(inputs.areaM2);
+  const qIn = noInflow ? percolation : Math.max(0, values.qIn);
+  const tpIn = noInflow ? inputs.lakeTp : values.tpIn;
+  const bodIn = noInflow ? inputs.lakeBod : values.bodIn;
+  const cwArea = noInflow ? 0 : Math.max(0, values.cwAreaM2);
   const islands = Math.max(0, Math.floor(values.islandCount));
   const growth = values.loadGrowthPct / 100;
   const establish = Math.max(0, values.establishYears);
@@ -107,12 +126,12 @@ export function projectTrajectory(
   const { KLTP, KLBOD, kCwTp, kCwBod } = r.values;
 
   // TP: k is the treatment model's calibrated self-assimilation factor.
-  const tpLoss = KLTP * V + qOut; // m³/day
+  const tpLoss = noInflow ? percolation : KLTP * V + qOut; // m³/day
   if (tpLoss <= 0) warnings.push("The lake loses no phosphorus with these inputs (k·V + Qout ≤ 0), so TP can't be projected.");
 
   // BOD: the same, from the observed BOD pair.
-  const bodGiven = inputs.bodIn > 0 && inputs.bodOut > 0 && inputs.qIn > 0;
-  const bodLoss = KLBOD * V + qOut;
+  const bodGiven = noInflow ? inputs.lakeBod > 0 : inputs.bodIn > 0 && inputs.bodOut > 0;
+  const bodLoss = noInflow ? percolation : KLBOD * V + qOut;
   const bodAvailable = bodGiven && bodLoss > 0;
   if (bodGiven && !bodAvailable) warnings.push("BOD can't be projected: the BOD inflow and outflow values imply no decay in the lake.");
 
@@ -147,13 +166,13 @@ export function projectTrajectory(
     const effIslands = islands * ramp;
 
     if (tpLoss > 0) {
-      const cin = values.tpIn * grow;
+      const cin = tpIn * grow;
       const out = wetlandOutflow(cin, tpBg, kCwTp, effArea, qIn);
       tpA = step(tpA, cin * qIn, tpLoss);
       tpB = step(tpB, Math.max(0, out * qIn - effIslands * FI_TP_REMOVAL_G_PER_DAY), tpLoss);
     }
     if (bodAvailable) {
-      const cin = values.bodIn * grow;
+      const cin = bodIn * grow;
       const out = wetlandOutflow(cin, bodBg, kCwBod, effArea, qIn);
       bodA = step(bodA, cin * qIn, bodLoss);
       bodB = step(bodB, Math.max(0, out * qIn - effIslands * FI_BOD_REMOVAL_G_PER_DAY), bodLoss);
@@ -164,6 +183,7 @@ export function projectTrajectory(
     defaults,
     values,
     points,
+    tpAvailable: !noInflow || inputs.lakeTp > 0,
     bodAvailable,
     tpResponseDays: tpLoss > 0 ? V / tpLoss : Infinity,
     warnings,

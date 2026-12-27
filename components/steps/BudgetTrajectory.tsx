@@ -67,7 +67,7 @@ export default function BudgetTrajectory({
 }
 
 function Body({ sweep }: { sweep: BudgetSweep }) {
-  const [measure, setMeasure] = useState<Measure>("tp");
+  const [measure, setMeasure] = useState<Measure>(sweep.hasTp ? "tp" : "bod");
   const [tested, setTested] = useState(sweep.planned);
   const { points, planned, max } = sweep;
   const unit = moneyUnit(max);
@@ -80,7 +80,7 @@ function Body({ sweep }: { sweep: BudgetSweep }) {
   const series: ChartSeries[] =
     measure === "area"
       ? [
-          { key: "wetland", label: "Wetland", color: COLOR_1, values: points.map((p) => p.wetlandM2) },
+          ...(sweep.noInflow ? [] : [{ key: "wetland", label: "Wetland", color: COLOR_1, values: points.map((p) => p.wetlandM2) }]),
           { key: "islands", label: "Floating islands", color: COLOR_2, values: points.map((p) => p.islandsM2) },
         ]
       : [
@@ -103,7 +103,7 @@ function Body({ sweep }: { sweep: BudgetSweep }) {
       <div className="min-w-0 space-y-3">
       <div role="tablist" aria-label="Result to plot" className="grid grid-cols-3 rounded-xl bg-slate-100 p-1 text-sm font-medium">
         {MEASURES.map(({ key, label }) => {
-          const disabled = key === "bod" && !bodAvailable;
+          const disabled = (key === "bod" && !bodAvailable) || (key === "tp" && !sweep.hasTp);
           return (
             <button
               key={key}
@@ -111,7 +111,7 @@ function Body({ sweep }: { sweep: BudgetSweep }) {
               role="tab"
               aria-selected={measure === key}
               disabled={disabled}
-              title={disabled ? "Enter BOD inflow and outflow on the Parameters step" : undefined}
+              title={disabled ? (sweep.noInflow ? `Enter Lake ${key.toUpperCase()} on the Parameters step` : "Enter BOD inflow and outflow on the Parameters step") : undefined}
               onClick={() => setMeasure(key)}
               className={`rounded-lg px-2 py-1.5 transition-all disabled:cursor-not-allowed disabled:text-slate-400 ${
                 measure === key ? "bg-white text-slate-900 shadow-sm ring-1 ring-slate-900/5" : "text-slate-600 hover:text-slate-900"
@@ -175,7 +175,7 @@ function Body({ sweep }: { sweep: BudgetSweep }) {
         />
       </section>
 
-      <Comparison plan={plan} test={test} testLabel={changed ? inrShort(tested) : null} />
+      <Comparison sweep={sweep} plan={plan} test={test} testLabel={changed ? inrShort(tested) : null} />
       </div>
 
       <div className="min-w-0 space-y-4">
@@ -194,9 +194,9 @@ function Body({ sweep }: { sweep: BudgetSweep }) {
             <thead>
               <tr className="border-y border-slate-100 text-right text-slate-500">
                 <th scope="col" className="px-3 py-1.5 text-left font-medium">Budget</th>
-                <th scope="col" className="px-2 py-1.5 font-medium">TP, mg/L</th>
+                {sweep.hasTp && <th scope="col" className="px-2 py-1.5 font-medium">TP, mg/L</th>}
                 {bodAvailable && <th scope="col" className="px-2 py-1.5 font-medium">BOD, mg/L</th>}
-                <th scope="col" className="px-2 py-1.5 font-medium">Wetland, m²</th>
+                {!sweep.noInflow && <th scope="col" className="px-2 py-1.5 font-medium">Wetland, m²</th>}
                 <th scope="col" className="px-3 py-1.5 font-medium">Islands, m²</th>
               </tr>
             </thead>
@@ -206,9 +206,9 @@ function Body({ sweep }: { sweep: BudgetSweep }) {
                 .map((p) => (
                   <tr key={p.capital} className="border-b border-slate-50 text-right last:border-0">
                     <th scope="row" className="px-3 py-1 text-left font-normal whitespace-nowrap text-slate-700">{money(p.capital / unit.size)}</th>
-                    <td className="px-2 py-1">{num(p.tp)}</td>
+                    {sweep.hasTp && <td className="px-2 py-1">{num(p.tp)}</td>}
                     {bodAvailable && <td className="px-2 py-1">{num(p.bod ?? 0)}</td>}
-                    <td className="px-2 py-1">{num(p.wetlandM2, 0)}</td>
+                    {!sweep.noInflow && <td className="px-2 py-1">{num(p.wetlandM2, 0)}</td>}
                     <td className="px-3 py-1">{num(p.islandsM2, 0)}</td>
                   </tr>
                 ))}
@@ -218,9 +218,11 @@ function Body({ sweep }: { sweep: BudgetSweep }) {
       </details>
 
       <p className="text-[11px] leading-snug text-slate-500">
-        Trying a budget here doesn&apos;t change your plan. The biodiversity share stays the same, and the money goes to the
-        wetland first, then to floating islands. Lake values are long-term levels at today&apos;s inflow; O&amp;M cost is not
-        included.
+        Trying a budget here doesn&apos;t change your plan. The biodiversity share stays the same, and{" "}
+        {sweep.noInflow
+          ? "the rest goes to floating islands. Lake values are long-term levels with no inflow, where water leaves only by percolation;"
+          : "the money goes to the wetland first, then to floating islands. Lake values are long-term levels at today’s inflow;"}{" "}
+        O&amp;M cost is not included.
       </p>
       </div>
     </div>
@@ -228,13 +230,13 @@ function Body({ sweep }: { sweep: BudgetSweep }) {
 }
 
 /** The results at the planned budget, next to those at the budget being tried (testLabel is null when none is). */
-function Comparison({ plan, test, testLabel }: { plan: BudgetPoint; test: BudgetPoint; testLabel: string | null }) {
+function Comparison({ sweep, plan, test, testLabel }: { sweep: BudgetSweep; plan: BudgetPoint; test: BudgetPoint; testLabel: string | null }) {
   const rows: { label: string; pick: (p: BudgetPoint) => string }[] = [
-    { label: "Lake phosphorus", pick: (p) => `${num(p.tp)} mg/L` },
+    ...(sweep.hasTp ? [{ label: "Lake phosphorus", pick: (p: BudgetPoint) => `${num(p.tp)} mg/L` }] : []),
     ...(plan.bod === null ? [] : [{ label: "Lake BOD", pick: (p: BudgetPoint) => `${num(p.bod ?? 0)} mg/L` }]),
-    { label: "Wetland built", pick: (p) => `${num(p.wetlandM2, 0)} m²` },
+    ...(sweep.noInflow ? [] : [{ label: "Wetland built", pick: (p: BudgetPoint) => `${num(p.wetlandM2, 0)} m²` }]),
     { label: "Islands built", pick: (p) => `${num(p.islandsM2, 0)} m²` },
-    { label: "Phosphorus removed", pick: (p) => `${num(p.tpRemovedKgPerYear, 0)} kg/year` },
+    ...(sweep.hasTp ? [{ label: "Phosphorus removed", pick: (p: BudgetPoint) => `${num(p.tpRemovedKgPerYear, 0)} kg/year` }] : []),
   ];
   return (
     <table className="w-full text-xs tabular-nums">
@@ -264,7 +266,9 @@ function Message({ sweep, measure, target }: { sweep: BudgetSweep; measure: Meas
     fullBudget === null
       ? ""
       : fullBudget === 0
-        ? " The formulas give no wetland or islands for these inputs, so the budget changes nothing."
+        ? (sweep.noInflow
+            ? " No floating islands are needed for these inputs, so the budget changes nothing."
+            : " The formulas give no wetland or islands for these inputs, so the budget changes nothing.")
         : sweep.planned >= fullBudget
           ? ` All the works cost ${inrShort(fullBudget)}, and your budget of ${inrShort(sweep.planned)} already pays for them. The result changes only below ${inrShort(fullBudget)}.`
           : ` Above ${inrShort(fullBudget)} all the works are paid for, so more money changes nothing.`;

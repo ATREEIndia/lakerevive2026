@@ -52,7 +52,7 @@ export interface PlacedIsland {
   id: string;
   /** 1-based island number, unique across the whole lake. */
   number: number;
-  /** 0-based index into the inlets array. */
+  /** 0-based index into the inlets array; 0 when the lake has no inlets. */
   inletIndex: number;
   center: LngLat;
   ring: Ring;

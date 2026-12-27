@@ -24,11 +24,13 @@ export default function ResultsStep() {
   // Islands go on the map only when the model needs some and they fit the
   // coverage limit (nbsPossible is null when no limit was given).
   const islandsPossible = treatment !== null && treatment.fiCount > 0 && treatment.nbsPossible !== false;
+  // Without inflow there are no inlets, so the islands go in one group in the middle of the lake.
+  const noInlets = features.inlets.length === 0;
   const islands: IslandResult | null =
     islandsPossible && treatment
       ? {
           totalIslands: treatment.fiCount,
-          islandsPerInlet: distributeIslands(treatment.fiCount, features.inlets.length),
+          islandsPerInlet: noInlets ? [treatment.fiCount] : distributeIslands(treatment.fiCount, features.inlets.length),
           coverageM2: treatment.fiArea,
           coveragePercent: treatment.fiAreaPct,
           notes: [],
@@ -128,12 +130,12 @@ export default function ResultsStep() {
 
       {islands && (
         <>
-          <CollapsibleCard className="mt-4" header={<CardTitle>Islands per inlet</CardTitle>}>
+          <CollapsibleCard className="mt-4" header={<CardTitle>{noInlets ? "Islands on the map" : "Islands per inlet"}</CardTitle>}>
             <table className="w-full text-sm">
-              <caption className="sr-only">Islands per inlet</caption>
+              <caption className="sr-only">{noInlets ? "Islands on the map" : "Islands per inlet"}</caption>
               <thead>
                 <tr className="border-b border-slate-100 text-left text-xs text-slate-500">
-                  <th scope="col" className="px-4 py-2 font-medium">Inlet</th>
+                  <th scope="col" className="px-4 py-2 font-medium">{noInlets ? "Location" : "Inlet"}</th>
                   <th scope="col" className="px-4 py-2 text-right font-medium">Assigned</th>
                   <th scope="col" className="px-4 py-2 text-right font-medium">Placed</th>
                   <th scope="col" className="px-2 py-2"><span className="sr-only">Map</span></th>
@@ -146,8 +148,14 @@ export default function ResultsStep() {
                   return (
                     <tr key={features.inlets[i]?.id ?? i} className="border-b border-slate-50 last:border-0">
                       <th scope="row" className="px-4 py-2 text-left font-medium text-slate-800">
-                        <span className="mr-2 inline-block h-2.5 w-2.5 rounded-full bg-green-600" aria-hidden />
-                        Inlet {i + 1}
+                        {noInlets ? (
+                          "Middle of the lake"
+                        ) : (
+                          <>
+                            <span className="mr-2 inline-block h-2.5 w-2.5 rounded-full bg-green-600" aria-hidden />
+                            Inlet {i + 1}
+                          </>
+                        )}
                       </th>
                       <td className="px-4 py-2 text-right tabular-nums">{count.toLocaleString()}</td>
                       <td className={`px-4 py-2 text-right tabular-nums ${placed !== null && placed < count ? "text-amber-700" : ""}`}>
@@ -159,7 +167,7 @@ export default function ResultsStep() {
                           className="px-2 py-1 text-xs"
                           disabled={!placed}
                           onClick={() => mapHandle.current?.zoomToIslands(i)}
-                          aria-label={`Zoom to islands for inlet ${i + 1}`}
+                          aria-label={noInlets ? "Zoom to islands" : `Zoom to islands for inlet ${i + 1}`}
                         >
                           Zoom
                         </Button>
@@ -177,8 +185,10 @@ export default function ResultsStep() {
             {imageState === "error" && <Alert tone="error">Could not create the map image. Please try again.</Alert>}
             {unplacedTotal > 0 && (
               <Alert tone="warning">
-                {unplacedTotal.toLocaleString()} island{unplacedTotal === 1 ? "" : "s"} could not fit inside the lake near
-                {" "}their inlet. Consider redrawing the boundary or adjusting the inlets.
+                {unplacedTotal.toLocaleString()} island{unplacedTotal === 1 ? "" : "s"} could not fit inside the lake
+                {noInlets
+                  ? ". Consider redrawing the boundary."
+                  : " near their inlet. Consider redrawing the boundary or adjusting the inlets."}
               </Alert>
             )}
             {placement && placement.islands.length > 0 && (

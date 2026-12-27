@@ -43,7 +43,7 @@ export interface BudgetPlan {
   shoreline: ShorelineCondition | "";
 }
 
-export const EMPTY_BUDGET_PLAN: BudgetPlan = { capitalBudget: "", biodiversityPct: "", islandAreaPct: "20", shoreline: "" };
+export const EMPTY_BUDGET_PLAN: BudgetPlan = { capitalBudget: "", biodiversityPct: "", islandAreaPct: "100", shoreline: "" };
 
 export const INFLOW_TYPES = [
   
@@ -60,6 +60,10 @@ export const OUTFLOW_TYPES = [
 
 
 export type OutflowType = (typeof OUTFLOW_TYPES)[number];
+
+/** True once a type with actual flow is picked; only then are inlets/outlets marked on the map. */
+export const hasInflow = (type: InflowType | "" | undefined) => !!type && type !== "No inflow";
+export const hasOutflow = (type: OutflowType | "" | undefined) => !!type && type !== "No surface discharge";
 
 /** Types of water intervention. All but floating islands are constructed wetlands that need land. */
 export const WETLAND_TYPES = [
@@ -274,9 +278,7 @@ function reducer(state: LakeState, action: LakeAction): LakeState {
       const { kind, id } = action.feature;
       if (kind === "lake") return editFeatures(state, { ...state.features, lake: null });
       const key = pointsKey(kind);
-      const edited = editFeatures(state, { ...state.features, [key]: state.features[key].filter((p) => p.id !== id) });
-      // Removing a point invalidates the flow type chosen for that kind, so the user picks it again.
-      return kind === "inlet" ? { ...edited, inflowType: "" } : { ...edited, outflowType: "" };
+      return editFeatures(state, { ...state.features, [key]: state.features[key].filter((p) => p.id !== id) });
     }
     case "UNDO": {
       if (state.history.length === 0) return state;
@@ -319,10 +321,19 @@ function reducer(state: LakeState, action: LakeAction): LakeState {
         skippedGroups: { ...(state.skippedGroups ?? { bod: false, tp: false }), [action.group]: action.skipped },
       };
     }
-    case "SET_INFLOW_TYPE":
-      return { ...state, inflowType: action.value };
-    case "SET_OUTFLOW_TYPE":
-      return { ...state, outflowType: action.value };
+    case "SET_INFLOW_TYPE": {
+      const next = { ...state, inflowType: action.value, activeTool: null };
+      // No inflow means no inlets, so any marked earlier are removed.
+      return hasInflow(action.value) || state.features.inlets.length === 0
+        ? next
+        : editFeatures(next, { ...state.features, inlets: [] });
+    }
+    case "SET_OUTFLOW_TYPE": {
+      const next = { ...state, outflowType: action.value, activeTool: null };
+      return hasOutflow(action.value) || state.features.outlets.length === 0
+        ? next
+        : editFeatures(next, { ...state.features, outlets: [] });
+    }
     case "SET_LAKE_INPUT":
       return { ...state, [action.key]: action.value };
     case "SET_DEPTH":
@@ -386,7 +397,13 @@ export function useLake(): LakeContextValue {
 /** Which steps the user may jump to from the stepper. */
 export function canVisitStep(state: LakeState, step: Step): boolean {
   const { location, features, parameters } = state;
-  const mapped = features.lake !== null && features.inlets.length > 0;
+  // Inlets and outlets are needed only when there is flow through them.
+  const mapped =
+    features.lake !== null &&
+    !!state.inflowType &&
+    !!state.outflowType &&
+    (!hasInflow(state.inflowType) || features.inlets.length > 0) &&
+    (!hasOutflow(state.outflowType) || features.outlets.length > 0);
   switch (step) {
     case 1:
       return true;

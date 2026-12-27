@@ -1,5 +1,5 @@
 // Planner inputs and treatment results. Pure functions only: no React, no ArcGIS.
-// The treatment formulas themselves are in calculations2.tsx.
+// All formulas and constants the app uses are here. calculations2.tsx is only for testing; nothing depends on it.
 
 import type {
   BudgetPlan,
@@ -10,10 +10,16 @@ import type {
   ShorelineCondition,
   WetlandType,
 } from "@/context/LakeContext";
-import { FI_TP_RATE_G_PER_M2_DAY, bodBg, runCalculations, tpBg } from "./calculations2";
 
-// Re-exported (not copied) so the targets are defined once, in calculations2.tsx.
-export { TARGET_BOD as TARGET_LAKE_BOD_MG_L, TARGET_TP as TARGET_LAKE_TP_MG_L } from "./calculations2";
+/** Water-quality targets for the lake, mg/L. */
+export const TARGET_TP = 0.8;
+export const TARGET_BOD = 3;
+export { TARGET_BOD as TARGET_LAKE_BOD_MG_L, TARGET_TP as TARGET_LAKE_TP_MG_L };
+/** Removed by floating islands, g per m² per day. */
+export const FI_TP_RATE_G_PER_M2_DAY = 0.43;
+export const FI_BOD_RATE_G_PER_M2_DAY = 1;
+export const bodBg = 5; // background BOD, mg/L
+export const tpBg = 0.02; // background TP, mg/L
 
 /**
  * Every value the user enters in the planner, parsed and in one place.
@@ -47,6 +53,10 @@ export interface PlannerInputs {
   bodIn: number;
   /** BOD Cout — outflow biochemical oxygen demand, mg/L. 0 when not provided or skipped. */
   bodOut: number;
+  /** Lake BOD, mg/L: entered instead of Cin/Cout when there is no inflow. 0 when not provided or when there is inflow. */
+  lakeBod: number;
+  /** Lake TP, mg/L: entered instead of Cin/Cout when there is no inflow. 0 when not provided or when there is inflow. */
+  lakeTp: number;
 
   // Step 3 — Constructed wetland
   /** Feasible wetland depth at the site, m (0.4–1.5). */
@@ -93,11 +103,15 @@ function toNumber(raw: string | undefined | null): number | null {
 export function collectPlannerInputs(state: LakeState): PlannerInputs {
   const { features, measurements, hydrology, budgetPlan, wetland } = state;
   const depthM = toNumber(state.lakeDepth) ?? 0;
-  // Same default as the volume box: whole-m² area × depth, rounded to 2 decimals.
-  const defaultVolumeM3 = Math.round(Math.round(measurements.areaM2 ?? 0) * depthM * 100) / 100;
+  // 2 decimals, as shown in the Lake area box (also when the user typed more).
+  const areaM2 = Number((measurements.areaM2 ?? 0).toFixed(2));
+  // Same default as the volume box: area × depth, rounded to 2 decimals.
+  const defaultVolumeM3 = Math.round(areaM2 * depthM * 100) / 100;
   const enteredVolumeM3 = toNumber(state.lakeVolume);
+  // Qin is the dry weather inflow rate from the Mark features step. Empty or "No inflow" means 0.
+  const qIn = state.inflowType === "No inflow" ? 0 : (toNumber(state.dryInflow) ?? 0);
   return {
-    areaM2: measurements.areaM2 ?? 0,
+    areaM2,
     measuredAreaM2: measurements.measuredAreaM2,
     depthM,
     volumeM3: enteredVolumeM3 !== null && enteredVolumeM3 > 0 ? enteredVolumeM3 : defaultVolumeM3,
@@ -106,22 +120,26 @@ export function collectPlannerInputs(state: LakeState): PlannerInputs {
     inflowType: state.inflowType || null,
     outflowType: state.outflowType || null,
 
-    // Qin/Qout are the dry weather inflow/outflow rates from the Mark features step.
-    // Not provided (empty, "No inflow", or no functional outlet) means a flow of 0.
-    qIn: state.inflowType === "No inflow" ? 0 : (toNumber(state.dryInflow) ?? 0),
+    qIn,
+    // Qout: the dry weather outflow rate; empty, or no functional outlet, means 0.
     qOut:
       features.outlets.length === 0 || state.outflowType === "No surface discharge"
         ? 0
         : (toNumber(state.dryOutflow) ?? 0),
-    tpIn: toNumber(hydrology?.cIn) ?? 0,
+    // With no inflow the Cin boxes are hidden, so a value left in them isn't used. Cout is then the lake's own value.
+    tpIn: qIn > 0 ? (toNumber(hydrology?.cIn) ?? 0) : 0,
     tpOut: toNumber(hydrology?.cOut) ?? 0,
-    bodIn: toNumber(hydrology?.bodIn) ?? 0,
+    bodIn: qIn > 0 ? (toNumber(hydrology?.bodIn) ?? 0) : 0,
     bodOut: toNumber(hydrology?.bodOut) ?? 0,
+    // The Lake BOD / Lake TP boxes share storage with Cout, so tpOut and bodOut hold the same values here.
+    lakeBod: qIn > 0 ? 0 : (toNumber(hydrology?.bodOut) ?? 0),
+    lakeTp: qIn > 0 ? 0 : (toNumber(hydrology?.cOut) ?? 0),
 
+    // Without inflow only floating islands are considered, whatever type was picked before.
     // Floating islands only: no constructed wetland, so no land or bed depth.
-    wetlandDepthM: isConstructedWetland(wetland?.type) ? toNumber(wetland?.depth) : null,
-    wetlandType: wetland?.type || null,
-    cwAvailableAreaM2: isConstructedWetland(wetland?.type) ? (toNumber(wetland?.availableArea) ?? 0) : 0,
+    wetlandDepthM: qIn > 0 && isConstructedWetland(wetland?.type) ? toNumber(wetland?.depth) : null,
+    wetlandType: qIn > 0 ? wetland?.type || null : "Floating islands",
+    cwAvailableAreaM2: qIn > 0 && isConstructedWetland(wetland?.type) ? (toNumber(wetland?.availableArea) ?? 0) : 0,
 
     planMode: state.planMode ?? "budget",
     budget: {
@@ -159,6 +177,14 @@ export const CW_POROSITY = 0.3;
 /** Allowed range for the feasible wetland depth, m. */
 export const WETLAND_DEPTH_RANGE_M = { min: 0.4, max: 1.5 } as const;
 
+/** Water lost through the lake bed, mm/day (= L/m²/day). With no inflow this is the only way water leaves. */
+export const PERCOLATION_MM_PER_DAY = 12;
+
+/** Water lost by percolation over the whole lake, m³/day. */
+export function percolationM3PerDay(areaM2: number): number {
+  return (areaM2 * PERCOLATION_MM_PER_DAY) / 1000;
+}
+
 /** Area of one floating island (2 m × 2 m), m². */
 export const FI_AREA_M2 = 4;
 
@@ -170,11 +196,328 @@ export const FI_COST_PER_M2 = 12500;
 export const OM_FRACTION = 0.1;
 
 // ---------------------------------------------------------------------------
+// Treatment formulas (with inflow). biodiversityPct: share of the capital budget for biodiversity, 0–100 %.
+// ---------------------------------------------------------------------------
+
+
+
+
+
+function runCalculations(inputs: PlannerInputs, biodiversityPct: number) {
+    const {
+        areaM2, volumeM3, qIn, qOut, tpIn, tpOut, bodIn, bodOut, wetlandType, cwAvailableAreaM2,
+    } = inputs;
+    const { capital } = inputs.budget;
+
+    //Lake self assimilation factor, KLTP  [K] 
+
+    const KLTP =
+        volumeM3 > 0 && tpOut > 0
+            ? (qIn * tpIn - tpOut * qOut) / (volumeM3 * tpOut)
+            : 0;
+
+    // New load to the lake to bring down lake's outflow TP to target TP, LnTP
+    const LnTP = KLTP * volumeM3 * TARGET_TP + TARGET_TP * qOut;
+
+    // Actual incoming load before interventions, LaTP
+    const LaTP = tpIn * qIn;
+
+    // Load that CW should remove to meet target TP, LcwTP
+    const LcwTP = LaTP - LnTP;
+
+    // CW outlet concentration, CcwoutTP [Ce]
+    const CcwoutTP = qIn > 0 ? LnTP / qIn : 0;
+
+    // Constructed wetland decay constant, KcwTP
+    const kCwTp =
+        wetlandType === "Horizontal subsurface wetland"
+            ? 0.1
+            : wetlandType === "Vertical subsurface wetland"
+                ? 0.15
+                : wetlandType === "Free water surface wetland"
+                    ? 0.03
+                    : 0;
+
+    // Constructed wetland outflow TP based on area available at site, Ccwout1TP
+    const Ccwout1TP =
+        qIn > 0
+            ? tpBg + Math.max(0, tpIn - tpBg) * Math.exp(-(kCwTp * cwAvailableAreaM2) / qIn)
+            : tpIn;
+
+    // Load removed by CW of available area, LcwraaTP [Lcwr]
+    const LcwraaTP = Math.max(0, (tpIn - Ccwout1TP) * qIn);
+
+    // Actual area of CW required, CWaTP
+    const CWaTP =
+        kCwTp > 0 && tpIn > tpBg && CcwoutTP > tpBg
+            ? (qIn * (Math.log(tpIn - tpBg) - Math.log(CcwoutTP - tpBg))) / kCwTp
+            : 0;
+
+
+    //Load for FI, LremTP
+    const LremTP = Math.max(0, LcwTP - LcwraaTP);
+    //Floating island area, FIaTP
+    const FIaTP = LremTP / FI_TP_RATE_G_PER_M2_DAY;
+
+
+
+
+
+    ////////////////////////BOD////////////////////////////////////////
+
+    //Lake self assimilation factor, KLBOD
+    const KLBOD =
+        volumeM3 > 0 && bodOut > 0
+            ? (qIn * bodIn - bodOut * qOut) / (volumeM3 * bodOut)
+            : 0;
+
+    //New load to the lake to bring down lake's outflow BOD to 3 ppm, LnBOD 
+    const LnBOD = KLBOD * volumeM3 * TARGET_BOD + TARGET_BOD * qOut;
+
+    //Actual incoming load before interventions, LaBOD
+    const LaBOD = bodIn * qIn;
+
+    //Load that CW should remove to meet target BOD of 3 ppm, LcwBOD
+    const LcwBOD = LaBOD - LnBOD;
+
+    //CW outlet concentration, CcwoutBOD
+    const CcwoutBOD = qIn > 0 ? LnBOD / qIn : 0;
+
+    //Constucted wetland decay constant, KcwBOD
+    const kCwBod =
+        wetlandType === "Horizontal subsurface wetland"
+            ? 0.15
+            : wetlandType === "Vertical subsurface wetland"
+                ? 0.45 // verify against your BOD wetland-type table if needed
+                : wetlandType === "Free water surface wetland"
+                    ? 0.093
+                    : 0;
+
+    //Constructed wetland outflow BOD based on area available at site, Ccwout1BOD
+    const Ccwout1BOD =
+        qIn > 0
+            ? bodBg + Math.max(0, bodIn - bodBg) * Math.exp(-(kCwBod * cwAvailableAreaM2) / qIn)
+            : bodIn;
+
+
+    //Load removed by CW of available area, LcwraaBOD 
+    const LcwraaBOD = Math.max(0, (bodIn - Ccwout1BOD) * qIn);
+
+
+    //Actual area of CW required, CWaBOD
+    const CWaBOD =
+        kCwBod > 0 && bodIn > bodBg && CcwoutBOD > bodBg
+            ? (qIn * (Math.log(bodIn - bodBg) - Math.log(CcwoutBOD - bodBg))) / kCwBod
+            : 0;
+
+    //Load for FI, LremBOD
+    const LremBOD = Number((Math.max(0, LcwBOD - LcwraaBOD)).toFixed(0));
+
+    //Floating island area, FIaBOD
+    const FIaBOD = LremBOD / FI_BOD_RATE_G_PER_M2_DAY;
+
+    // --- 3. Budget splits (rows 52–53) ---
+    //Water interventions budget
+    const waterBudget = capital! * (1 - biodiversityPct / 100); // or slr if pre-computed
+
+    //Biodiversity interventions budget
+    const biodiversityBudget = capital! - waterBudget;
+
+    //Area of constructed wetland  with minimum area requirement
+    const requiredCwArea = Math.max(CWaTP, CWaBOD);
+
+    //CW area based on budget available and area available
+    const cwAreaBudgetLed =
+        cwAvailableAreaM2 > 0 ? Math.min(cwAvailableAreaM2, requiredCwArea) : requiredCwArea;
+
+
+    const cwAreaTargetLed = requiredCwArea;
+    //CW  % area covered
+    const cwPctBudgetLed = areaM2 > 0 ? (cwAreaBudgetLed / areaM2) * 100 : 0;
+
+    //Area required FI
+    const fiAreaRequired = Math.max(FIaTP, FIaBOD);
+    const fiAreaBudgetLed = fiAreaRequired;
+    const fiAreaTargetLed = fiAreaRequired;
+    //% area covered
+    const fiPctBudgetLed = areaM2 > 0 ? (fiAreaBudgetLed / areaM2) * 100 : 0;
+
+    const totalAreaBudgetLed = cwAreaBudgetLed + fiAreaBudgetLed;
+    const nbsSufficient =
+        cwAreaBudgetLed >= requiredCwArea * 0.25 && waterBudget >= 0; // adjust threshold to match your policy
+
+    return {
+        KLTP, LnTP, LaTP, LcwTP, CcwoutTP: CcwoutTP, kCwTp, Ccwout1TP,
+        LcwraaTP, CWaTP, LremTP, FIaTP, KLBOD, LnBOD, LaBOD, LcwBOD, CcwoutBOD,
+        kCwBod, Ccwout1BOD, LcwraaBOD, CWaBOD, LremBOD, FIaBOD, waterBudget, biodiversityBudget, cwPctBudgetLed, fiAreaRequired,
+        fiPctBudgetLed, nbsSufficient,
+        requiredCwArea, cwAreaBudgetLed, cwAreaTargetLed, fiAreaBudgetLed, fiAreaTargetLed
+    };
+}
+
+///C58/////////////////////////////////////////////
+
+export interface FiBudgetCurveConfig {
+  cwRefAreaM2: number;
+  cwRefCostInr: number;
+  cwCostExponent?: number;
+  fiCostPerM2?: number;
+}
+
+export const CALCULATIONS_FI_CURVE: FiBudgetCurveConfig = {
+  cwRefAreaM2: 250,
+  cwRefCostInr: 4_500_000,
+  cwCostExponent: 0.85,
+  fiCostPerM2: 10_000,
+};
+
+export interface FiBudgetAreaInput {
+  isNoInflow: boolean;
+  isBudgetLed: boolean;
+  /** C20 in Excel (or pass v.waterBudget if you enforce the water-pool split before C58). */
+  budgetInr: number | null | undefined;
+  /** Equivalent to 'No inflow condition'!V5 (your fiArea_without_Qin max). */
+  noInflowAreaRequiredM2: number;
+  /** Equivalent to C54 (numeric m² when feasible, else status/null). */
+  cwMinAreaM2: number | null | undefined;
+  /** Equivalent to C55 status ("NbS is not sufficient" | "CW is not feasible" | numeric). */
+  cwBudgetStatus: string;
+  /** Equivalent to MAX(C37, C49). */
+  maxRequiredCwAreaM2: number;
+  /** Equivalent to C31 (LcwTP) and C43 (LcwBOD). */
+  LcwTP: number;
+  LcwBOD: number;
+  /** Equivalent to C39 (FIaTP) and C51 (FIaBOD). */
+  FIaTP: number;
+  FIaBOD: number;
+  fiTpRateGPerM2Day?: number;
+  fiBodRateGPerM2Day?: number;
+  curve?: FiBudgetCurveConfig;
+}
+
+export function computeFiAreaBudgetLed(input: FiBudgetAreaInput): {
+  fiAreaBudgetLed: number;
+  committedCwAreaM2: number;
+  requiredFiAreaM2: number;
+  remainingBudgetInr: number;
+  isNbSInsufficientFallback: boolean;
+} {
+  const curve = input.curve ?? CALCULATIONS_FI_CURVE;
+  const exp = curve.cwCostExponent ?? 0.85;
+  const fiCostPerM2 = curve.fiCostPerM2 ?? 10_000;
+  const tpRate = input.fiTpRateGPerM2Day ?? FI_TP_RATE_G_PER_M2_DAY;
+  const bodRate = input.fiBodRateGPerM2Day ?? FI_BOD_RATE_G_PER_M2_DAY;
+
+  const safeBudget = Math.max(0, input.budgetInr ?? 0);
+  const noInflowReq = Math.max(0, input.noInflowAreaRequiredM2);
+
+  const fullLoadFi = Math.max(
+    tpRate > 0 ? Math.max(0, input.LcwTP) / tpRate : 0,
+    bodRate > 0 ? Math.max(0, input.LcwBOD) / bodRate : 0
+  );
+  const residualFi = Math.max(0, input.FIaTP, input.FIaBOD);
+  const isNbSInsufficientFallback = input.cwBudgetStatus === "NbS is not sufficient";
+
+  // Branch 1: C10 = "No inflow"
+  if (input.isNoInflow) {
+    const area = input.isBudgetLed
+      ? Math.min(noInflowReq, safeBudget / fiCostPerM2)
+      : noInflowReq;
+    return {
+      fiAreaBudgetLed: area,
+      committedCwAreaM2: 0,
+      requiredFiAreaM2: noInflowReq,
+      remainingBudgetInr: Math.max(0, safeBudget - area * fiCostPerM2),
+      isNbSInsufficientFallback: false,
+    };
+  }
+
+  // Branch 2: Target-led (with inflow)
+  if (!input.isBudgetLed) {
+    const requiredFi = isNbSInsufficientFallback ? fullLoadFi : residualFi;
+    return {
+      fiAreaBudgetLed: requiredFi,
+      committedCwAreaM2: 0,
+      requiredFiAreaM2: requiredFi,
+      remainingBudgetInr: safeBudget,
+      isNbSInsufficientFallback,
+    };
+  }
+
+  // Branch 3: Budget-led (with inflow, LET block in C58)
+  const cwCostAt = (areaM2: number) =>
+    areaM2 > 0 ? curve.cwRefCostInr * Math.pow(areaM2 / curve.cwRefAreaM2, exp) : 0;
+
+  const affordableCw =
+    safeBudget > 0
+      ? curve.cwRefAreaM2 * Math.pow(safeBudget / curve.cwRefCostInr, 1 / exp)
+      : 0;
+
+  const c54 =
+    typeof input.cwMinAreaM2 === "number" && Number.isFinite(input.cwMinAreaM2)
+      ? input.cwMinAreaM2
+      : null;
+
+  const cwEligible =
+    c54 !== null &&
+    !isNbSInsufficientFallback &&
+    input.cwBudgetStatus !== "CW is not feasible";
+
+  const committedCwAreaM2 =
+    cwEligible &&
+    safeBudget >= 0.5 * cwCostAt(c54) &&
+    affordableCw >= 0.3 * Math.max(0, input.maxRequiredCwAreaM2)
+      ? Math.min(c54, affordableCw)
+      : 0;
+
+  const requiredFiAreaM2 = committedCwAreaM2 === 0 ? fullLoadFi : residualFi;
+  const remainingBudgetInr = Math.max(0, safeBudget - cwCostAt(committedCwAreaM2));
+  const fiAreaBudgetLed = Math.min(requiredFiAreaM2, remainingBudgetInr / fiCostPerM2);
+
+  return {
+    fiAreaBudgetLed,
+    committedCwAreaM2,
+    requiredFiAreaM2,
+    remainingBudgetInr,
+    isNbSInsufficientFallback,
+  };
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+// ---------------------------------------------------------------------------
 // Results
 // ---------------------------------------------------------------------------
 
 export interface TreatmentResult {
-  /** Every value from the formulas in calculations2.tsx. */
+  /** Every value from the with-inflow formulas. */
   values: ReturnType<typeof runCalculations>;
 
   // Constructed wetland
@@ -197,6 +540,9 @@ export interface TreatmentResult {
   fiCount: number;
   /** Floating island area, m². */
   fiArea: number;
+  /** Island area needed for TP and for BOD alone, m²; fiArea is the larger. */
+  fiAreaTp: number;
+  fiAreaBod: number;
   fiAreaPct: number;
   /** CW + floating islands as % of lake area. */
   totalAreaPct: number;
@@ -215,6 +561,8 @@ export interface TreatmentResult {
   budgetCwOutflowTp: number;
   /** Lake outflow TP with the funded interventions, keeping KLTP constant, mg/L. */
   budgetLakeOutflowTp: number;
+  /** Lake BOD with the funded islands, mg/L. Only worked out here when there is no inflow, else null. */
+  budgetLakeBod: number | null;
   /** TP removed per year by the funded interventions, kg/year. */
   tpRemovedKgPerYear: number;
 
@@ -228,9 +576,9 @@ export type TreatmentOutcome =
   | { ok: true; result: TreatmentResult; debug: DebugValues }
   | { ok: false; missing: string[]; debug: DebugValues };
 
-/** Runs the formulas in calculations2.tsx. Returns the list of missing inputs if it can't. */
+/** Runs the formulas. Returns the list of missing inputs if it can't. */
 export function calculateTreatment(inputs: PlannerInputs): TreatmentOutcome {
-  const { areaM2, volumeM3, qIn, qOut, tpIn, tpOut, bodIn, wetlandType, cwAvailableAreaM2 } = inputs;
+  const { areaM2, depthM, volumeM3, qIn, qOut, tpIn, tpOut, bodIn, lakeBod, lakeTp, wetlandType, cwAvailableAreaM2 } = inputs;
   const { capital, slr, islandAreaPct } = inputs.budget;
   const isBudgetLed = inputs.planMode === "budget";
 
@@ -249,6 +597,8 @@ export function calculateTreatment(inputs: PlannerInputs): TreatmentOutcome {
     "TP Cout, mg/L": tpOut,
     "BOD Cin, mg/L": bodIn,
     "BOD Cout, mg/L": inputs.bodOut,
+    "Lake BOD, mg/L": lakeBod,
+    "Lake TP, mg/L": lakeTp,
     "CW available area, m²": cwAvailableAreaM2,
   };
   for (const [name, value] of Object.entries(v)) {
@@ -261,19 +611,102 @@ export function calculateTreatment(inputs: PlannerInputs): TreatmentOutcome {
   const missing: string[] = [];
   if (areaM2 <= 0) missing.push("Lake area");
   if (volumeM3 <= 0) missing.push("Average lake depth or volume");
-  if (qIn <= 0) missing.push("Inflow (Qin)");
-  if (tpOut <= 0) missing.push("In-lake TP (Cout)");
+  // Without inflow the islands are sized from whichever lake values were entered.
+  if (qIn > 0 && tpIn <= 0) missing.push("Inflow TP (Cin)");
+  if (qIn > 0 && tpOut <= 0) missing.push("In-lake TP (Cout)");
+  if (qIn <= 0 && lakeTp <= 0 && lakeBod <= 0) missing.push("Lake BOD or Lake TP");
   if (hasWetland && wetlandDepthM <= 0) missing.push("Wetland depth");
   if (isBudgetLed && capital === null) missing.push("Capital budget");
   if (missing.length > 0) return { ok: false, missing, debug };
 
   // --- Areas --------------------------------------------------------------------
+
+  const fiArea_without_Qin=()=>{
+    const REMOVAL_PER_TP_sqm=FI_TP_RATE_G_PER_M2_DAY
+    const REMOVAL_PER_BOD_sqm=FI_BOD_RATE_G_PER_M2_DAY
+    const volumeL=depthM *areaM2 *1000
+    const percolation_lost=PERCOLATION_MM_PER_DAY
+    const outflow=areaM2 * percolation_lost
+    const HRT=Number((volumeL / outflow).toFixed(0))
+    const TARGET_SECHI_CONC=TARGET_TP
+    const load_in_lake_TP=lakeTp *volumeL /1000
+    const required_load_in_healthy_lake_TP=volumeL *TARGET_SECHI_CONC /1000
+    const removal_required_TP=load_in_lake_TP- required_load_in_healthy_lake_TP
+    const removal_perDay_TP=removal_required_TP / HRT
+    const fiArea_TP=removal_perDay_TP/REMOVAL_PER_TP_sqm
+
+    const TARGET_CLASS_B_CONC=TARGET_BOD
+    const load_in_lake_BOD=lakeBod *volumeL /1000
+    const required_load_in_healthy_lake_BOD=volumeL *TARGET_CLASS_B_CONC /1000
+    const removal_required_BOD=load_in_lake_BOD- required_load_in_healthy_lake_BOD
+    const removal_perDay_BOD=removal_required_BOD / HRT
+    const fiArea_BOD=removal_perDay_BOD/REMOVAL_PER_BOD_sqm
+
+    // DEBUG: every variable above, under its own name, in the order it is worked out.
+    Object.assign(debug, {
+      "REMOVAL_PER_TP_sqm, g/m²/day": REMOVAL_PER_TP_sqm,
+      "REMOVAL_PER_BOD_sqm, g/m²/day": REMOVAL_PER_BOD_sqm,
+      "volumeL, L": volumeL,
+      "percolation_lost, mm/day": percolation_lost,
+      "outflow, L/day": outflow,
+      "HRT, days": HRT,
+      "TARGET_SECHI_CONC (TP), mg/L": TARGET_SECHI_CONC,
+      "load_in_lake_TP, g": load_in_lake_TP,
+      "required_load_in_healthy_lake_TP, g": required_load_in_healthy_lake_TP,
+      "removal_required_TP, g": removal_required_TP,
+      "removal_perDay_TP, g/day": removal_perDay_TP,
+      "fiArea_TP, m²": fiArea_TP,
+      "TARGET_CLASS_B_CONC (BOD), mg/L": TARGET_CLASS_B_CONC,
+      "load_in_lake_BOD, g": load_in_lake_BOD,
+      "required_load_in_healthy_lake_BOD, g": required_load_in_healthy_lake_BOD,
+      "removal_required_BOD, g": removal_required_BOD,
+      "removal_perDay_BOD, g/day": removal_perDay_BOD,
+      "fiArea_BOD, m²": fiArea_BOD,
+    });
+
+    // Negative means the lake is already below the target (or the value wasn't entered): no islands needed for it.
+    return { tp: Math.max(0,fiArea_TP), bod: Math.max(0,fiArea_BOD) };
+
+  }
+
+  const fiNeeded = qIn > 0 ? { tp: v.FIaTP, bod: v.FIaBOD } : fiArea_without_Qin();
+const noInflowMax = Math.max(fiNeeded.tp, fiNeeded.bod);
+const maxRequiredCwAreaM2 = Math.max(v.CWaTP, v.CWaBOD);
+const cwMinAreaM2: number | null =
+  !hasWetland || cwAvailableAreaM2 < 0.3 * maxRequiredCwAreaM2
+    ? null
+    : Math.min(cwAvailableAreaM2, maxRequiredCwAreaM2);
+
+const cwBudgetStatus: string =
+  cwMinAreaM2 === null ? "NbS is not sufficient" : "OK";
+
+  const c58 = computeFiAreaBudgetLed({
+  isNoInflow: qIn <= 0,
+  isBudgetLed,
+  budgetInr: capital, // or v.waterBudget if you want water-pool gating
+  noInflowAreaRequiredM2: noInflowMax,
+  cwMinAreaM2,
+  cwBudgetStatus,
+  maxRequiredCwAreaM2: Math.max(v.CWaTP, v.CWaBOD),
+  LcwTP: v.LcwTP,
+  LcwBOD: v.LcwBOD,
+  FIaTP: v.FIaTP,
+  FIaBOD: v.FIaBOD,
+});
+
+const fiArea_withQin = isBudgetLed ? c58.fiAreaBudgetLed : v.fiAreaTargetLed;
+const fiArea = qIn > 0 ? fiArea_withQin : c58.fiAreaBudgetLed;
+   
+
   const cwArea = isBudgetLed ? v.cwAreaBudgetLed : v.cwAreaTargetLed;
-  const fiArea = isBudgetLed ? v.fiAreaBudgetLed : v.fiAreaTargetLed;
+  //const fiArea_withQin = isBudgetLed ? v.fiAreaBudgetLed : v.fiAreaTargetLed;
+  //const fiNeeded = qIn > 0 ? { tp: v.FIaTP, bod: v.FIaBOD } : fiArea_without_Qin();
+  //const fiArea = qIn > 0 ? fiArea_withQin : Math.max(fiNeeded.tp, fiNeeded.bod);
+
   const cwAreaPct = (cwArea / areaM2) * 100;
   const fiAreaPct = (fiArea / areaM2) * 100;
   const totalAreaPct = cwAreaPct + fiAreaPct;
-  const fiCount = Math.ceil(fiArea / FI_AREA_M2 - 1e-9);
+  const fiCount = Math.max(0, Math.ceil(fiArea / FI_AREA_M2 - 1e-9)); // max also turns -0 into 0
   const nbsPossible = islandAreaPct === null ? null : totalAreaPct <= islandAreaPct;
 
   // --- Wetland design checks ------------------------------------------------------
@@ -281,7 +714,7 @@ export function calculateTreatment(inputs: PlannerInputs): TreatmentOutcome {
   const cellArea = cellCount === 0 ? 0 : cwArea / cellCount;
   const cellsValid = cellArea <= MAX_CW_CELL_AREA_M2;
   // Parallel cells share the flow, so the HRT is the same as for the whole bed.
-  const hrtDays = (cwArea * wetlandDepthM * CW_POROSITY) / qIn;
+  const hrtDays = qIn > 0 ? (cwArea * wetlandDepthM * CW_POROSITY) / qIn : 0;
   // No wetland built means there is no retention time to check.
   const hrtValid = cwArea === 0 || hrtDays >= MIN_HRT_DAYS;
 
@@ -296,16 +729,33 @@ export function calculateTreatment(inputs: PlannerInputs): TreatmentOutcome {
 
   // --- Lake TP with the funded works --------------------------------------------------
   const budgetCwOutflowTp =
-    tpIn > tpBg ? tpBg + (tpIn - tpBg) * Math.exp((-v.kCwTp * budgetCwArea) / qIn) : tpIn;
+    qIn > 0 && tpIn > tpBg ? tpBg + (tpIn - tpBg) * Math.exp((-v.kCwTp * budgetCwArea) / qIn) : tpIn;
   const lakeInflowLoad = Math.max(0, budgetCwOutflowTp * qIn - budgetFiArea * FI_TP_RATE_G_PER_M2_DAY);
-  const budgetLakeOutflowTp = lakeInflowLoad / (v.KLTP * volumeM3 + qOut);
-  const tpRemovedKgPerYear = ((v.LaTP - lakeInflowLoad) * 365) / 1000;
+  // With no inflow, today's level would hold without works, and the islands lower it by what they remove per
+  // m³ lost to percolation. The full island area gives exactly the target, as in fiArea_without_Qin().
+  const lakeAfterIslands = (today: number, ratePerM2: number) =>
+    Math.max(0, today - (budgetFiArea * ratePerM2) / percolationM3PerDay(areaM2));
+  const budgetLakeOutflowTp =
+    qIn > 0 ? lakeInflowLoad / (v.KLTP * volumeM3 + qOut) : lakeAfterIslands(lakeTp, FI_TP_RATE_G_PER_M2_DAY);
+  const budgetLakeBod = qIn > 0 ? null : lakeAfterIslands(lakeBod, FI_BOD_RATE_G_PER_M2_DAY);
+  if (qIn <= 0) {
+    Object.assign(debug, {
+      "fiArea used, m²": fiArea,
+      "fiCount": fiCount,
+      "budgetFiArea (funded), m²": budgetFiArea,
+      "Lake TP after works, mg/L": lakeTp > 0 ? budgetLakeOutflowTp : null,
+      "Lake BOD after works, mg/L": lakeBod > 0 ? budgetLakeBod : null,
+    });
+  }
+  const tpRemovedGPerDay =
+    qIn > 0 ? v.LaTP - lakeInflowLoad : (lakeTp - budgetLakeOutflowTp) * percolationM3PerDay(areaM2);
+  const tpRemovedKgPerYear = (tpRemovedGPerDay * 365) / 1000;
 
   const warnings: string[] = [];
-  if (v.KLTP <= 0) {
+  if (qIn > 0 && v.KLTP <= 0) {
     warnings.push("The lake self-assimilation factor is zero or negative: check the inflow and outflow values.");
   }
-  if (v.LcwTP <= 0 && v.LcwBOD <= 0) {
+  if (qIn > 0 && v.LcwTP <= 0 && v.LcwBOD <= 0) {
     warnings.push("The incoming load already meets the targets; no treatment is needed.");
   }
   if (hasWetland) {
@@ -330,9 +780,9 @@ export function calculateTreatment(inputs: PlannerInputs): TreatmentOutcome {
     result: {
       values: v,
       cwArea, cellCount, cellArea, hrtDays, cellsValid, hrtValid, cwValid: cellsValid && hrtValid, cwAreaPct,
-      fiCount, fiArea, fiAreaPct, totalAreaPct, nbsPossible,
+      fiCount, fiArea, fiAreaTp: fiNeeded.tp, fiAreaBod: fiNeeded.bod, fiAreaPct, totalAreaPct, nbsPossible,
       cwCost, fiCost, budget, fundedCapex, annualOm: OM_FRACTION * fundedCapex,
-      budgetCwArea, budgetFiArea, budgetCwOutflowTp, budgetLakeOutflowTp, tpRemovedKgPerYear,
+      budgetCwArea, budgetFiArea, budgetCwOutflowTp, budgetLakeOutflowTp, budgetLakeBod, tpRemovedKgPerYear,
       warnings,
     },
   };

@@ -14,6 +14,7 @@ import type { MapPoint, PlacedIsland, PlacementResult, Ring } from "./types";
 // starting just inside the shoreline, and fill it in square shells of growing
 // size so the cluster stays compact. Each candidate square must be fully
 // contained by the lake and keep clear of islands placed for other inlets.
+// With no inlets the islands form one cluster around the middle of the lake.
 
 const SPACING_M = 1;
 const PITCH_M = ISLAND_SIDE_M + SPACING_M;
@@ -28,16 +29,19 @@ type Vec = [number, number];
 export function placeIslands(
   lakeRings: Ring[],
   inlets: MapPoint[],
+  /** One count per inlet; with no inlets, a single count for the whole lake. */
   islandsPerInlet: number[],
 ): PlacementResult {
   const lake = mercatorPolygon(lakeRings);
+  const noInlets = inlets.length === 0;
+  const anchors = noInlets ? [lakeCentre(lake)] : inlets;
   containsOperator.accelerateGeometry(lake);
   const shoreline = new Polyline({ paths: lake.rings, spatialReference: WEB_MERCATOR });
-  const placedCenters = new CenterIndex(CLEARANCE_M * mercatorScale(inlets[0]?.lat ?? 0));
+  const placedCenters = new CenterIndex(CLEARANCE_M * mercatorScale(anchors[0].lat));
   const islands: PlacedIsland[] = [];
   const unplacedPerInlet: number[] = [];
 
-  inlets.forEach((inlet, inletIndex) => {
+  anchors.forEach((inlet, inletIndex) => {
     const wanted = islandsPerInlet[inletIndex] ?? 0;
     const scale = mercatorScale(inlet.lat);
     const { start, dir } = gridOrigin(lake, shoreline, inlet);
@@ -48,7 +52,7 @@ export function placeIslands(
     const clearance = CLEARANCE_M * scale;
     const ownCenters: Vec[] = [];
 
-    for (const [row, col] of gridCells(reach)) {
+    for (const [row, col] of gridCells(reach, noInlets)) {
       if (ownCenters.length >= wanted) break;
       const along = (SPACING_M + HALF_M + row * PITCH_M) * scale;
       const across = col * PITCH_M * scale;
@@ -86,7 +90,7 @@ export function placeIslands(
  * at the nearest shoreline point heading inward; inlets inside start at the
  * inlet heading away from the nearest shore.
  */
-function gridOrigin(lake: Polygon, shoreline: Polyline, inlet: MapPoint) {
+function gridOrigin(lake: Polygon, shoreline: Polyline, inlet: Pick<MapPoint, "lng" | "lat">) {
   const [px, py] = toMercatorXY(inlet.lng, inlet.lat);
   const point = new Point({ x: px, y: py, spatialReference: WEB_MERCATOR });
   const inside = containsOperator.execute(lake, point);
@@ -105,15 +109,24 @@ function gridOrigin(lake: Polygon, shoreline: Polyline, inlet: MapPoint) {
   return { start, dir: [dir[0] / length, dir[1] / length] as Vec };
 }
 
+/** The lake's centroid. A curved lake's can fall on land; gridOrigin then starts at the nearest shore. */
+function lakeCentre(lake: Polygon): Pick<MapPoint, "lng" | "lat"> {
+  const { x, y } = centroidOperator.execute(lake);
+  const [lng, lat] = toLngLat(x, y);
+  return { lng, lat };
+}
+
 /**
  * Grid cells (row ≥ 0 into the lake, col sideways) in half-square shells of
- * growing size; within a shell, nearest cells come first.
+ * growing size; within a shell, nearest cells come first. With allSides, rows
+ * go both ways, so the cluster grows all around the start.
  */
-function* gridCells(reach: number): Generator<[number, number]> {
+function* gridCells(reach: number, allSides: boolean): Generator<[number, number]> {
   for (let k = 0; k <= reach; k++) {
     const shell: [number, number][] = [];
     for (let col = -k; col <= k; col++) shell.push([k, col]);
-    for (let row = 0; row < k; row++) shell.push([row, -k], [row, k]);
+    if (allSides && k > 0) for (let col = -k; col <= k; col++) shell.push([-k, col]);
+    for (let row = allSides ? 1 - k : 0; row < k; row++) shell.push([row, -k], [row, k]);
     shell.sort((a, b) => a[0] ** 2 + a[1] ** 2 - (b[0] ** 2 + b[1] ** 2) || a[0] - b[0] || b[1] - a[1]);
     yield* shell;
   }

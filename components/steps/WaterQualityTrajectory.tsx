@@ -3,12 +3,13 @@
 import { useState } from "react";
 import { useLake } from "@/context/LakeContext";
 import {
+  PERCOLATION_MM_PER_DAY,
   TARGET_LAKE_BOD_MG_L,
   TARGET_LAKE_TP_MG_L,
+  bodBg,
   calculateTreatment,
   collectPlannerInputs,
 } from "@/lib/calculations";
-import { bodBg } from "@/lib/calculations2";
 import {
   FI_BOD_REMOVAL_G_PER_DAY,
   TRAJECTORY_YEARS,
@@ -36,6 +37,9 @@ const FIELDS: { key: TrajectoryKey; label: string; unit: string; step: string }[
   { key: "establishYears", label: "Establishment", unit: "years", step: "any" },
 ];
 
+/** Without inflow there is no inflow or wetland to change. */
+const NO_INFLOW_FIELDS = FIELDS.filter(({ key }) => key === "islandCount" || key === "establishYears");
+
 type Pollutant = "tp" | "bod";
 
 const asText = (v: number) => String(Number(v.toFixed(3)));
@@ -58,9 +62,11 @@ export default function WaterQualityTrajectory({
   const inputs = collectPlannerInputs(state);
   const outcome = calculateTreatment(inputs);
 
+  const noInflow = inputs.qIn <= 0;
+  const fields = noInflow ? NO_INFLOW_FIELDS : FIELDS;
   const overrides: TrajectoryOverrides = {};
   const invalid = new Set<TrajectoryKey>();
-  for (const { key } of FIELDS) {
+  for (const { key } of fields) {
     const text = raw[key]?.trim();
     if (!text) continue;
     const v = Number(text);
@@ -91,6 +97,8 @@ export default function WaterQualityTrajectory({
         ) : (
           <Body
             trajectory={trajectory}
+            noInflow={noInflow}
+            fields={fields}
             pollutant={pollutant}
             setPollutant={setPollutant}
             raw={raw}
@@ -106,6 +114,8 @@ export default function WaterQualityTrajectory({
 
 function Body({
   trajectory,
+  noInflow,
+  fields,
   pollutant,
   setPollutant,
   raw,
@@ -114,6 +124,8 @@ function Body({
   onReset,
 }: {
   trajectory: ReturnType<typeof projectTrajectory>;
+  noInflow: boolean;
+  fields: typeof FIELDS;
   pollutant: Pollutant;
   setPollutant: (p: Pollutant) => void;
   raw: Partial<Record<TrajectoryKey, string>>;
@@ -121,8 +133,8 @@ function Body({
   onOverride: (key: TrajectoryKey, value: string | null) => void;
   onReset: () => void;
 }) {
-  const { points, defaults, bodAvailable } = trajectory;
-  const showBod = pollutant === "bod" && bodAvailable;
+  const { points, defaults, tpAvailable, bodAvailable } = trajectory;
+  const showBod = bodAvailable && (pollutant === "bod" || !tpAvailable);
   const pick = {
     works: (p: TrajectoryPoint) => (showBod ? p.bodWithWorks : p.tpWithWorks),
     none: (p: TrajectoryPoint) => (showBod ? p.bodNoAction : p.tpNoAction),
@@ -139,15 +151,15 @@ function Body({
   const name = showBod ? "BOD" : "TP";
   const fmt = (v: number) => v.toLocaleString(undefined, { maximumFractionDigits: 2 });
   const change = now > 0 ? Math.round(((endWorks - now) / now) * 100) : 0;
-  const overridden = FIELDS.filter(({ key }) => raw[key] !== undefined);
+  const overridden = fields.filter(({ key }) => raw[key] !== undefined);
 
   return (
     <div className="grid gap-4 @4xl:grid-cols-[minmax(0,1.7fr)_minmax(300px,1fr)] @4xl:items-start">
       <div className="min-w-0 space-y-4">
       <div role="tablist" aria-label="Pollutant" className="grid grid-cols-2 rounded-xl bg-slate-100 p-1 text-sm font-medium">
         {(["tp", "bod"] as const).map((p) => {
-          const disabled = p === "bod" && !bodAvailable;
-          const active = pollutant === p && !disabled;
+          const disabled = p === "bod" ? !bodAvailable : !tpAvailable;
+          const active = (p === "bod") === showBod;
           return (
             <button
               key={p}
@@ -155,7 +167,7 @@ function Body({
               role="tab"
               aria-selected={active}
               disabled={disabled}
-              title={disabled ? "Enter BOD inflow and outflow on the Parameters step" : undefined}
+              title={disabled ? (noInflow ? `Enter Lake ${p.toUpperCase()} on the Parameters step` : "Enter BOD inflow and outflow on the Parameters step") : undefined}
               onClick={() => setPollutant(p)}
               className={`rounded-lg px-3 py-1.5 transition-all disabled:cursor-not-allowed disabled:text-slate-400 ${
                 active ? "bg-white text-slate-900 shadow-sm ring-1 ring-slate-900/5" : "text-slate-600 hover:text-slate-900"
@@ -246,7 +258,7 @@ function Body({
           </Button>
         </div>
         <div className="grid grid-cols-2 gap-x-3 gap-y-2.5">
-          {FIELDS.map(({ key, label, unit, step }) => {
+          {fields.map(({ key, label, unit, step }) => {
             const id = `traj-${key}`;
             const changed = raw[key] !== undefined;
             return (
@@ -293,10 +305,20 @@ function Body({
 
 
       <p className="text-[11px] leading-snug text-slate-500">
-        Completely mixed lake model, calibrated to today&apos;s inflow and in-lake values, stepped monthly. Works start
-        now and reach full performance after the establishment period; inflow load grows at the load growth rate in
-        both scenarios. Wetland area and islands start at the funded amounts. BOD uses a wetland
-        background {bodBg} mg/L and {FI_BOD_REMOVAL_G_PER_DAY} g/day removed per island.
+        {noInflow ? (
+          <>
+            Completely mixed lake model with no inflow, stepped monthly. Water leaves only by percolation (
+            {PERCOLATION_MM_PER_DAY} mm/day), and the lake is assumed to stay at today&apos;s level without works. Islands
+            start at the funded number and reach full performance after the establishment period.
+          </>
+        ) : (
+          <>
+            Completely mixed lake model, calibrated to today&apos;s inflow and in-lake values, stepped monthly. Works start
+            now and reach full performance after the establishment period; inflow load grows at the load growth rate in
+            both scenarios. Wetland area and islands start at the funded amounts. BOD uses a wetland
+            background {bodBg} mg/L and {FI_BOD_REMOVAL_G_PER_DAY} g/day removed per island.
+          </>
+        )}
       </p>
       </div>
     </div>
