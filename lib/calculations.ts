@@ -10,6 +10,7 @@ import type {
   ShorelineCondition,
   WetlandType,
 } from "@/context/LakeContext";
+import { input } from "framer-motion/client";
 
 /** Water-quality targets for the lake, mg/L. */
 export const TARGET_TP = 0.8;
@@ -474,6 +475,11 @@ export function computeFiAreaBudgetLed(input: FiBudgetAreaInput): {
   const remainingBudgetInr = Math.max(0, safeBudget - cwCostAt(committedCwAreaM2));
   const fiAreaBudgetLed = Math.min(requiredFiAreaM2, remainingBudgetInr / fiCostPerM2);
 
+ /// summery 
+
+
+
+
   return {
     fiAreaBudgetLed,
     committedCwAreaM2,
@@ -483,6 +489,304 @@ export function computeFiAreaBudgetLed(input: FiBudgetAreaInput): {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Summary: rows 65–81 of `Copy of Calculations`, budget-led and target-led side by side.
+// For now only shown in the debug panel; nothing else uses it.
+// ---------------------------------------------------------------------------
+
+export const CW_POWER_LAW_EXPONENT = 0.85;
+export const CW_POWER_LAW_UNIT_RATE_INR = 6500;
+export const CW_BUDGET_REF_AREA_M2 = 1200;
+export const CW_TARGET_REF_AREA_M2 = 200;
+export const FI_SHEET_COST_PER_M2_INR = 10000;
+export const SHEET_OM_FRACTION = 0.1;
+export const TP_BENEFIT_INR_PER_KG = 1500;
+
+export interface SummaryColumn {
+  cwAreaM2: number;
+  fiAreaM2: number;
+  newInflowConcTpMgL: number;
+  newInflowConcBodMgL: number;
+  cwCapexInr: number;
+  fiBudgetInr: number;
+  cwTpRemovalGPerDay: number;
+  fiTpRemovalGPerDay: number;
+  totalTpRemovalGPerDay: number;
+  cwBodRemovalGPerDay: number;
+  fiBodRemovalGPerDay: number;
+  totalBodRemovalGPerDay: number;
+  totalCapexInr: number;
+  annualOmInrPerYear: number;
+  tpRemovalKgPerYear: number;
+  co2RemovalKgPerYear: number | null;
+  annualBenefitTpInrPerYear: number;
+}
+
+export interface SummaryComparison {
+  budgetLed: SummaryColumn;
+  targetLed: SummaryColumn;
+}
+
+/** The parts of a TreatmentResult the summary needs. */
+type SummarySource = Pick<TreatmentResult, "values" | "cwArea" | "fiArea">;
+
+function cwPowerLawCapexInr(areaM2: number, refAreaM2: number): number {
+  if (areaM2 <= 0 || refAreaM2 <= 0) return 0;
+  return CW_POWER_LAW_UNIT_RATE_INR * refAreaM2 * Math.pow(areaM2 / refAreaM2, CW_POWER_LAW_EXPONENT);
+}
+
+/** Set `preserveSheetRow72Quirk = true` only for exact workbook parity. */
+export function calculateSummaryComparison(
+  inputs: PlannerInputs,
+  budgetResult: SummarySource,
+  targetResult: SummarySource,
+  options?: { preserveSheetRow72Quirk?: boolean },
+): SummaryComparison {
+  //const preserveRow72 = options?.preserveSheetRow72Quirk ?? false;
+  const qInSafe = inputs.qIn > 0 ? inputs.qIn : 0;
+
+  const buildColumn = (r: SummarySource, mode: "budget" | "target"): SummaryColumn => {
+    const v = r.values;
+    const cwNumeric = Number.isFinite(r.cwArea) && r.cwArea > 0;
+
+    const cwAreaM2 = mode === "budget" ? r.cwArea : v.requiredCwArea;
+    const fiAreaM2 = Number(r.fiArea.toFixed(0));
+
+    const newInflowConcTpMgL = cwNumeric
+      ? mode === "budget"
+        ? v.Ccwout1TP
+        : v.CcwoutTP
+      : qInSafe > 0
+        ? (fiAreaM2 * FI_TP_RATE_G_PER_M2_DAY) / qInSafe
+        : inputs.tpIn;
+
+    const newInflowConcBodMgL = cwNumeric
+      ? mode === "budget"
+        ? v.Ccwout1BOD
+        : v.CcwoutBOD
+      : qInSafe > 0
+        ? (fiAreaM2 * FI_BOD_RATE_G_PER_M2_DAY) / qInSafe
+        : inputs.bodIn;
+
+    const refArea = mode === "budget" ? CW_BUDGET_REF_AREA_M2 : CW_TARGET_REF_AREA_M2;
+    const cwCapexInr = cwNumeric ? cwPowerLawCapexInr(cwAreaM2, refArea) : 0;
+    const fiBudgetInr = fiAreaM2 * FI_SHEET_COST_PER_M2_INR;
+
+    const cwTpRemovalGPerDay = cwNumeric ? (mode === "budget" ? v.LcwraaTP : v.LcwTP) : 0;
+    const fiTpRemovalGPerDay =  mode === "budget"
+        ? v.LcwraaBOD
+        : v.LcwBOD
+      
+    const totalTpRemovalGPerDay = cwTpRemovalGPerDay + fiTpRemovalGPerDay;
+
+    const cwBodRemovalGPerDay = cwNumeric ? (mode === "budget" ? v.LcwraaBOD : v.LcwBOD) : 0;
+    const fiBodRemovalGPerDay = fiAreaM2 * FI_BOD_RATE_G_PER_M2_DAY;
+    const totalBodRemovalGPerDay = cwBodRemovalGPerDay + fiBodRemovalGPerDay;
+
+    const totalCapexInr = cwCapexInr + fiBudgetInr;
+    const annualOmInrPerYear = totalCapexInr * SHEET_OM_FRACTION;
+    const tpRemovalKgPerYear = (totalTpRemovalGPerDay * 365) / 1000;
+    const co2RemovalKgPerYear: number | null = null;
+    const annualBenefitTpInrPerYear = tpRemovalKgPerYear * TP_BENEFIT_INR_PER_KG;
+
+    return {
+      cwAreaM2, fiAreaM2, newInflowConcTpMgL, newInflowConcBodMgL, cwCapexInr, fiBudgetInr,
+      cwTpRemovalGPerDay, fiTpRemovalGPerDay, totalTpRemovalGPerDay,
+      cwBodRemovalGPerDay, fiBodRemovalGPerDay, totalBodRemovalGPerDay,
+      totalCapexInr, annualOmInrPerYear, tpRemovalKgPerYear, co2RemovalKgPerYear, annualBenefitTpInrPerYear,
+    };
+  };
+
+  return {
+    budgetLed: buildColumn(budgetResult, "budget"),
+    targetLed: buildColumn(targetResult, "target"),
+  };
+}
+
+/** The summary for both plans. `own` is the selected plan's result; the other plan is worked out here. */
+function summaryForBothPlans(inputs: PlannerInputs, own: SummarySource) {
+  const isBudgetLed = inputs.planMode === "budget";
+  const other = calculateTreatment({ ...inputs, planMode: isBudgetLed ? "target" : "budget" }, false);
+  const otherResult = other.ok ? other.result : null;
+  const budgetResult = isBudgetLed ? own : otherResult; // null when no capital budget was entered
+  const targetResult = isBudgetLed ? otherResult : own;
+  const summary = calculateSummaryComparison(inputs, budgetResult ?? own, targetResult ?? own);
+  return {
+    budgetLed: budgetResult ? summary.budgetLed : null,
+    targetLed: targetResult ? summary.targetLed : null,
+    all: summary,
+  };
+}
+
+/** Every summary variable for the debug panel; null for a plan that couldn't be worked out. */
+function summaryDebugValues({ budgetLed, targetLed, all }: ReturnType<typeof summaryForBothPlans>): DebugValues {
+  const values: DebugValues = {
+    CW_POWER_LAW_EXPONENT, CW_POWER_LAW_UNIT_RATE_INR, CW_BUDGET_REF_AREA_M2, CW_TARGET_REF_AREA_M2,
+    FI_SHEET_COST_PER_M2_INR, SHEET_OM_FRACTION, TP_BENEFIT_INR_PER_KG,
+  };
+  for (const [name, value] of Object.entries(all.budgetLed)) values[`budgetLed.${name}`] = budgetLed ? value : null;
+  for (const [name, value] of Object.entries(all.targetLed)) values[`targetLed.${name}`] = targetLed ? value : null;
+  return values;
+}
+
+
+
+///trgetory calciulation water quality
+
+/** Yearly TP growth with no intervention (0.05 = 5 %). */
+export const NO_INTERVENTION_TP_GROWTH = 0.05;
+export const NO_INTERVENTION_BOD_GROWTH = 0.05;
+
+/** KLTP: from runCalculations(). budgetLed: the budget-led summary, null when no capital budget was entered. */
+function trajectoryCalculations(inputs: PlannerInputs, KLTP: number, budgetLed: SummaryColumn | null,  targetLed: SummaryColumn | null) {
+  const { tpIn, bodIn } = inputs;
+
+
+  ////No intervention TP mg/L////////////////////////////////////////////////////////////////
+
+  // Year 0
+  const noInterventionTP_0 = tpIn; // entered inflow TP (Cin), mg/L  
+
+  // Years 1 to 10: previous year × (1 + growth)^1
+  const noInterventionTP_1 = noInterventionTP_0 * (1 + NO_INTERVENTION_TP_GROWTH) ** 1;
+  const noInterventionTP_2 = noInterventionTP_1 * (1 + NO_INTERVENTION_TP_GROWTH) ** 1;
+  const noInterventionTP_3 = noInterventionTP_2 * (1 + NO_INTERVENTION_TP_GROWTH) ** 1;
+  const noInterventionTP_4 = noInterventionTP_3 * (1 + NO_INTERVENTION_TP_GROWTH) ** 1;
+  const noInterventionTP_5 = noInterventionTP_4 * (1 + NO_INTERVENTION_TP_GROWTH) ** 1;
+  const noInterventionTP_6 = noInterventionTP_5 * (1 + NO_INTERVENTION_TP_GROWTH) ** 1;
+  const noInterventionTP_7 = noInterventionTP_6 * (1 + NO_INTERVENTION_TP_GROWTH) ** 1;
+  const noInterventionTP_8 = noInterventionTP_7 * (1 + NO_INTERVENTION_TP_GROWTH) ** 1;
+  const noInterventionTP_9 = noInterventionTP_8 * (1 + NO_INTERVENTION_TP_GROWTH) ** 1;
+  const noInterventionTP_10 = noInterventionTP_9 * (1 + NO_INTERVENTION_TP_GROWTH) ** 1;
+
+
+  //Optimistic - Budget-limited TP mg/L
+  const Optimistic_budgetled_TP=tpIn
+
+  //Budget-limited TP mg/L
+  const Budget_limited_TP_0=tpIn
+
+  // Budget-limited TP, years 1 to 10: only the year changes. Null without a capital budget, or when KLTP is 0
+  // (as with no inflow), where the formula would be 0 / 0.
+  const budgetLimitedTP = (year: number) => {
+    if (!budgetLed || KLTP === 0) return null;
+    const { newInflowConcTpMgL } = budgetLed;
+    return (
+      newInflowConcTpMgL -
+      (newInflowConcTpMgL - TARGET_TP) * ((1 - Math.exp(-KLTP * 365 * year)) / (1 - Math.exp(-KLTP * 365 * 10)))
+    );
+  };
+  const Budget_limited_TP_1 = budgetLimitedTP(1);
+  const Budget_limited_TP_2 = budgetLimitedTP(2);
+  const Budget_limited_TP_3 = budgetLimitedTP(3);
+  const Budget_limited_TP_4 = budgetLimitedTP(4);
+  const Budget_limited_TP_5 = budgetLimitedTP(5);
+  const Budget_limited_TP_6 = budgetLimitedTP(6);
+  const Budget_limited_TP_7 = budgetLimitedTP(7);
+  const Budget_limited_TP_8 = budgetLimitedTP(8);
+  const Budget_limited_TP_9 = budgetLimitedTP(9);
+  const Budget_limited_TP_10 = budgetLimitedTP(10);
+
+  //Conservative - Budget-limited TP mg/L
+  const conservative_Budget_limited_TP= tpIn
+
+  //Target-led TP mg/L
+  const TargetLed_tp_0=tpIn
+
+   const TargetLedTP = (year: number) => {
+    if (!targetLed || KLTP === 0) return null;
+    const { newInflowConcTpMgL } = targetLed;
+    return (
+      newInflowConcTpMgL -
+      (newInflowConcTpMgL - TARGET_TP) * ((1 - Math.exp(-KLTP * 365 * year)) / (1 - Math.exp(-KLTP * 365 * 10)))
+    );
+  };
+
+
+  const TargetLed_tp_1=TargetLedTP(1)
+  const TargetLed_tp_2=TargetLedTP(2)
+  const TargetLed_tp_3=TargetLedTP(3)
+  const TargetLed_tp_4=TargetLedTP(4)
+  const TargetLed_tp_5=TargetLedTP(5)
+  const TargetLed_tp_6=TargetLedTP(6)
+  const TargetLed_tp_7=TargetLedTP(7)
+  const TargetLed_tp_8=TargetLedTP(8)
+  const TargetLed_tp_9=TargetLedTP(9)
+  const TargetLed_tp_10=TargetLedTP(10)
+
+//No intervention BOD, mg/L
+
+ const noInterventionBOD_0 = bodIn; 
+  const noInterventionBOD_1 = noInterventionBOD_0 * (1 + NO_INTERVENTION_BOD_GROWTH) ** 1;
+  const noInterventionBOD_2 = noInterventionBOD_1 * (1 + NO_INTERVENTION_BOD_GROWTH) ** 1;
+  const noInterventionBOD_3 = noInterventionBOD_2 * (1 + NO_INTERVENTION_BOD_GROWTH) ** 1;
+  const noInterventionBOD_4 = noInterventionBOD_3 * (1 + NO_INTERVENTION_BOD_GROWTH) ** 1;
+  const noInterventionBOD_5 = noInterventionBOD_4 * (1 + NO_INTERVENTION_BOD_GROWTH) ** 1;
+  const noInterventionBOD_6 = noInterventionBOD_5 * (1 + NO_INTERVENTION_BOD_GROWTH) ** 1;
+  const noInterventionBOD_7 = noInterventionBOD_6 * (1 + NO_INTERVENTION_BOD_GROWTH) ** 1;
+  const noInterventionBOD_8 = noInterventionBOD_7 * (1 + NO_INTERVENTION_BOD_GROWTH) ** 1;
+  const noInterventionBOD_9 = noInterventionBOD_8 * (1 + NO_INTERVENTION_BOD_GROWTH) ** 1;
+  const noInterventionBOD_10 = noInterventionBOD_9 * (1 + NO_INTERVENTION_BOD_GROWTH) ** 1;
+
+  
+  //Target-led BOD mg/L
+  const TargetLed_BOD_0=bodIn
+
+   const TargetLedBOD = (year: number) => {
+    if (!targetLed || KLTP === 0) return null;
+    const { newInflowConcBodMgL } = targetLed;
+    return (
+      newInflowConcBodMgL -
+      (newInflowConcBodMgL - TARGET_BOD) * ((1 - Math.exp(-KLTP * 365 * year)) / (1 - Math.exp(-KLTP * 365 * 10)))
+    );
+  };
+
+  const TargetLed_BOD_1=TargetLedBOD(1)
+  const TargetLed_BOD_2=TargetLedBOD(2)
+  const TargetLed_BOD_3=TargetLedBOD(3)
+  const TargetLed_BOD_4=TargetLedBOD(4)
+  const TargetLed_BOD_5=TargetLedBOD(5)
+  const TargetLed_BOD_6=TargetLedBOD(6)
+  const TargetLed_BOD_7=TargetLedBOD(7)
+  const TargetLed_BOD_8=TargetLedBOD(8)
+  const TargetLed_BOD_9=TargetLedBOD(9)
+  const TargetLed_BOD_10=TargetLedBOD(10)
+  
+
+
+
+
+
+
+
+
+
+
+
+  
+  
+  // Everything returned here is listed in the debug panel automatically.
+  return {
+    noInterventionTP_0, noInterventionTP_1, noInterventionTP_2, noInterventionTP_3, noInterventionTP_4, noInterventionTP_5,
+    noInterventionTP_6, noInterventionTP_7, noInterventionTP_8, noInterventionTP_9, noInterventionTP_10,
+    Optimistic_budgetled_TP,
+    Budget_limited_TP_0, Budget_limited_TP_1, Budget_limited_TP_2, Budget_limited_TP_3, Budget_limited_TP_4, Budget_limited_TP_5,
+    Budget_limited_TP_6, Budget_limited_TP_7, Budget_limited_TP_8, Budget_limited_TP_9, Budget_limited_TP_10,
+    conservative_Budget_limited_TP,
+    TargetLed_tp_0, TargetLed_tp_1, TargetLed_tp_2, TargetLed_tp_3, TargetLed_tp_4, TargetLed_tp_5,
+    TargetLed_tp_6, TargetLed_tp_7, TargetLed_tp_8, TargetLed_tp_9, TargetLed_tp_10,
+    noInterventionBOD_0, noInterventionBOD_1, noInterventionBOD_2, noInterventionBOD_3, noInterventionBOD_4, noInterventionBOD_5,
+    noInterventionBOD_6, noInterventionBOD_7, noInterventionBOD_8, noInterventionBOD_9, noInterventionBOD_10,
+    TargetLed_BOD_0, TargetLed_BOD_1, TargetLed_BOD_2, TargetLed_BOD_3, TargetLed_BOD_4, TargetLed_BOD_5,
+    TargetLed_BOD_6, TargetLed_BOD_7, TargetLed_BOD_8, TargetLed_BOD_9, TargetLed_BOD_10,
+  };
+}
+
+/** trajectoryCalculations() for the graph and yearly table. `r` must be the result worked out from the same inputs. */
+export function calculateTrajectory(inputs: PlannerInputs, r: SummarySource) {
+  const { budgetLed, targetLed } = summaryForBothPlans(inputs, r);
+  return trajectoryCalculations(inputs, r.values.KLTP, budgetLed, targetLed);
+}
 
 
 
@@ -577,7 +881,7 @@ export type TreatmentOutcome =
   | { ok: false; missing: string[]; debug: DebugValues };
 
 /** Runs the formulas. Returns the list of missing inputs if it can't. */
-export function calculateTreatment(inputs: PlannerInputs): TreatmentOutcome {
+export function calculateTreatment(inputs: PlannerInputs, withSummary = true): TreatmentOutcome {
   const { areaM2, depthM, volumeM3, qIn, qOut, tpIn, tpOut, bodIn, lakeBod, lakeTp, wetlandType, cwAvailableAreaM2 } = inputs;
   const { capital, slr, islandAreaPct } = inputs.budget;
   const isBudgetLed = inputs.planMode === "budget";
@@ -772,6 +1076,12 @@ const fiArea = qIn > 0 ? fiArea_withQin : c58.fiAreaBudgetLed;
     if (wetlandDepthM < WETLAND_DEPTH_RANGE_M.min || wetlandDepthM > WETLAND_DEPTH_RANGE_M.max) {
       warnings.push(`Wetland depth should be between ${WETLAND_DEPTH_RANGE_M.min} and ${WETLAND_DEPTH_RANGE_M.max} m.`);
     }
+  }
+
+  // DEBUG: the summary variables. Off when the summary itself asks for the other plan, so it can't loop.
+  if (withSummary) {
+    const summary = summaryForBothPlans(inputs, { values: v, cwArea, fiArea });
+    Object.assign(debug, summaryDebugValues(summary), trajectoryCalculations(inputs, v.KLTP, summary.budgetLed, summary.targetLed));
   }
 
   return {

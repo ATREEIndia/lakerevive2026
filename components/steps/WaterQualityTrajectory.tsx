@@ -3,29 +3,35 @@
 import { useState } from "react";
 import { useLake } from "@/context/LakeContext";
 import {
+  NO_INTERVENTION_BOD_GROWTH,
+  NO_INTERVENTION_TP_GROWTH,
   PERCOLATION_MM_PER_DAY,
   TARGET_LAKE_BOD_MG_L,
   TARGET_LAKE_TP_MG_L,
-  bodBg,
   calculateTreatment,
   collectPlannerInputs,
 } from "@/lib/calculations";
 import {
-  FI_BOD_REMOVAL_G_PER_DAY,
   TRAJECTORY_YEARS,
   projectTrajectory,
+  tableFormula,
   yearTargetMet,
   type TrajectoryKey,
   type TrajectoryOverrides,
-  type TrajectoryPoint,
-} from "@/lib/trajectory";
+  type TrajectoryTableRow,
+} from "@/lib/trajectory2";
 import PanelHeader from "../PanelHeader";
+import TrajectoryTable from "../TrajectoryTable";
 import TrajectoryChart, { type ChartSeries } from "../TrajectoryChart";
 import { Alert, Button } from "../ui";
 
-// Categorical slots 1 and 2 of the validated reference palette.
+/** mg/L. Met when it matches the target at the two decimals shown, as in the budget trajectory. */
+const TARGET_TOLERANCE = 0.004;
+
+// Categorical slots 1 to 3 of the validated reference palette.
 const COLOR_WORKS = "#257de0";
 const COLOR_NO_ACTION = "#f47230";
+const COLOR_TARGET_LED = "#00b894";
 
 const FIELDS: { key: TrajectoryKey; label: string; unit: string; step: string }[] = [
   { key: "qIn", label: "Inflow (Qin)", unit: "m³/day", step: "any" },
@@ -37,13 +43,25 @@ const FIELDS: { key: TrajectoryKey; label: string; unit: string; step: string }[
   { key: "establishYears", label: "Establishment", unit: "years", step: "any" },
 ];
 
+/** With inflow, only these are part of the formulas (trajectoryCalculations). */
+const INFLOW_FIELDS = FIELDS.filter(({ key }) => key === "qIn" || key === "tpIn" || key === "bodIn");
 /** Without inflow there is no inflow or wetland to change. */
 const NO_INFLOW_FIELDS = FIELDS.filter(({ key }) => key === "islandCount" || key === "establishYears");
 
 type Pollutant = "tp" | "bod";
 
 const asText = (v: number) => String(Number(v.toFixed(3)));
-const isValid = (key: TrajectoryKey, v: number) => Number.isFinite(v) && (key === "loadGrowthPct" ? v > -100 : v >= 0);
+const isValid = (key: TrajectoryKey, v: number) =>
+  Number.isFinite(v) && (INFLOW_FIELDS.some((f) => f.key === key) ? v > 0 : v >= 0);
+
+/** One line of the chart, mg/L; null values can't be drawn. */
+interface Line {
+  key: string;
+  label: string;
+  color: string;
+  dashed?: boolean;
+  values: (number | null)[];
+}
 
 /** Side panel: 10-year TP and BOD projections with and without the works; recalculates live. */
 export default function WaterQualityTrajectory({
@@ -63,7 +81,7 @@ export default function WaterQualityTrajectory({
   const outcome = calculateTreatment(inputs);
 
   const noInflow = inputs.qIn <= 0;
-  const fields = noInflow ? NO_INFLOW_FIELDS : FIELDS;
+  const fields = noInflow ? NO_INFLOW_FIELDS : INFLOW_FIELDS;
   const overrides: TrajectoryOverrides = {};
   const invalid = new Set<TrajectoryKey>();
   for (const { key } of fields) {
@@ -97,6 +115,7 @@ export default function WaterQualityTrajectory({
         ) : (
           <Body
             trajectory={trajectory}
+            tableRows={tableFormula(inputs, overrides)}
             noInflow={noInflow}
             fields={fields}
             pollutant={pollutant}
@@ -114,6 +133,7 @@ export default function WaterQualityTrajectory({
 
 function Body({
   trajectory,
+  tableRows,
   noInflow,
   fields,
   pollutant,
@@ -124,6 +144,7 @@ function Body({
   onReset,
 }: {
   trajectory: ReturnType<typeof projectTrajectory>;
+  tableRows: TrajectoryTableRow[];
   noInflow: boolean;
   fields: typeof FIELDS;
   pollutant: Pollutant;
@@ -135,22 +156,31 @@ function Body({
 }) {
   const { points, defaults, tpAvailable, bodAvailable } = trajectory;
   const showBod = bodAvailable && (pollutant === "bod" || !tpAvailable);
-  const pick = {
-    works: (p: TrajectoryPoint) => (showBod ? p.bodWithWorks : p.tpWithWorks),
-    none: (p: TrajectoryPoint) => (showBod ? p.bodNoAction : p.tpNoAction),
-  };
+  // With inflow the chart draws the yearly table; without, the monthly model for the selected plan.
+  const years = noInflow ? points.map((p) => p.year) : tableRows.map((r) => r.year);
+  const allLines: Line[] = noInflow
+    ? [
+        { key: "none", label: "No action", color: COLOR_NO_ACTION, dashed: true, values: points.map((p) => (showBod ? p.bodNoAction : p.tpNoAction)) },
+        { key: "works", label: "With works", color: COLOR_WORKS, values: points.map((p) => (showBod ? p.bodWithWorks : p.tpWithWorks)) },
+      ]
+    : [
+        { key: "none", label: "No intervention", color: COLOR_NO_ACTION, dashed: true, values: tableRows.map((r) => (showBod ? r.bodNoIntervention : r.tpNoIntervention)) },
+        { key: "budget", label: "Budget-limited", color: COLOR_WORKS, values: tableRows.map((r) => (showBod ? r.bodBudgetLimited : r.tpBudgetLimited)) },
+        { key: "target", label: "Target-led", color: COLOR_TARGET_LED, values: tableRows.map((r) => (showBod ? r.bodTargetLed : r.tpTargetLed)) },
+      ];
+  // A line that couldn't be worked out is left out.
+  const series = allLines.filter((l): l is ChartSeries => l.values.every((v) => v !== null));
   const target = showBod ? TARGET_LAKE_BOD_MG_L : TARGET_LAKE_TP_MG_L;
-  const series: ChartSeries[] = [
-    { key: "none", label: "No action", color: COLOR_NO_ACTION, dashed: true, values: points.map((p) => pick.none(p) ?? 0) },
-    { key: "works", label: "With works", color: COLOR_WORKS, values: points.map((p) => pick.works(p) ?? 0) },
-  ];
-  const now = pick.works(points[0]) ?? 0;
-  const endWorks = pick.works(points[points.length - 1]) ?? 0;
-  const endNone = pick.none(points[points.length - 1]) ?? 0;
-  const metYear = yearTargetMet(points, pick.works, target);
+  const now = series[0]?.values[0] ?? 0;
+  const endOf = (s: ChartSeries) => s.values[s.values.length - 1];
+  const metYearOf = (s: ChartSeries) =>
+    yearTargetMet(years.map((year, i) => ({ year, value: s.values[i] })), (p) => p.value, target + TARGET_TOLERANCE);
   const name = showBod ? "BOD" : "TP";
   const fmt = (v: number) => v.toLocaleString(undefined, { maximumFractionDigits: 2 });
-  const change = now > 0 ? Math.round(((endWorks - now) / now) * 100) : 0;
+  const changeNote = (v: number) => {
+    const change = now > 0 ? Math.round(((v - now) / now) * 100) : 0;
+    return change !== 0 ? `${change > 0 ? "+" : ""}${change}%` : undefined;
+  };
   const overridden = fields.filter(({ key }) => raw[key] !== undefined);
 
   return (
@@ -179,31 +209,39 @@ function Body({
         })}
       </div>
 
-      <dl className="grid grid-cols-3 gap-2">
+      <dl className={`grid gap-2 ${series.length > 2 ? "grid-cols-2 @2xl:grid-cols-4" : "grid-cols-3"}`}>
         <Stat label="Now" value={fmt(now)} />
-        <Stat label={`Year ${TRAJECTORY_YEARS} · works`} value={fmt(endWorks)} accent={COLOR_WORKS} note={change !== 0 ? `${change > 0 ? "+" : ""}${change}%` : undefined} />
-        <Stat label={`Year ${TRAJECTORY_YEARS} · no action`} value={fmt(endNone)} accent={COLOR_NO_ACTION} />
+        {series.map((s) => (
+          <Stat key={s.key} label={`Year ${TRAJECTORY_YEARS} · ${s.label.toLowerCase()}`} value={fmt(endOf(s))} accent={s.color} note={changeNote(endOf(s))} />
+        ))}
       </dl>
 
+      {series.filter((s) => s.key !== "none").map((s) => {
+        const metYear = metYearOf(s);
+        const subject = noInflow ? name : `${s.label}: ${name}`;
+        return (
       <p
+        key={s.key}
         className={`flex items-center gap-2 rounded-lg px-3 py-2 text-xs ${
           metYear === null ? "bg-amber-50 text-amber-800" : "bg-emerald-50 text-emerald-800"
         }`}
       >
         <span aria-hidden>{metYear === null ? "⚠" : "✓"}</span>
         {metYear === null
-          ? `${name} stays above the ${target} mg/L target for all ${TRAJECTORY_YEARS} years.`
+          ? `${subject} stays above the ${target} mg/L target for all ${TRAJECTORY_YEARS} years.`
           : metYear === 0
-            ? `${name} is already within the ${target} mg/L target.`
-            : `${name} reaches the ${target} mg/L target in about ${metYear} year${metYear === 1 ? "" : "s"}.`}
+            ? `${subject} is already within the ${target} mg/L target.`
+            : `${subject} reaches the ${target} mg/L target in about ${metYear} year${metYear === 1 ? "" : "s"}.`}
       </p>
+        );
+      })}
 
       <div className="rounded-2xl border border-slate-200 bg-gradient-to-b from-white to-slate-50/60 p-3 shadow-sm">
         <TrajectoryChart
           title={`${showBod ? "BOD" : "Total phosphorus"} over ${TRAJECTORY_YEARS} years, mg/L`}
           unit="mg/L"
           yLabel={`${showBod ? "BOD" : "Total phosphorus"} (mg/L)`}
-          years={points.map((p) => p.year)}
+          years={years}
           series={series}
           target={{ value: target, label: `Target ${target} mg/L` }}
         />
@@ -215,8 +253,12 @@ function Body({
         </Alert>
       ))}
 
+      <TrajectoryTable rows={tableRows} />
+
+      {/* With inflow the chart draws the yearly table above, so this would repeat it. */}
+      {noInflow && (
       <details className="group rounded-2xl border border-slate-200 text-xs">
-        <summary className="cursor-pointer px-3 py-2.5 font-medium text-slate-700">Table view</summary>
+        <summary className="cursor-pointer px-3 py-2.5 font-medium text-slate-700">Chart values</summary>
         <table className="w-full tabular-nums">
           <thead>
             <tr className="border-y border-slate-100 text-slate-500">
@@ -233,13 +275,14 @@ function Body({
                   <th scope="row" className="px-3 py-1 text-left font-normal text-slate-700">
                     {p.year === 0 ? "Now" : p.year}
                   </th>
-                  <td className="px-3 py-1 text-right">{fmt(pick.none(p) ?? 0)}</td>
-                  <td className="px-3 py-1 text-right">{fmt(pick.works(p) ?? 0)}</td>
+                  <td className="px-3 py-1 text-right">{fmt((showBod ? p.bodNoAction : p.tpNoAction) ?? 0)}</td>
+                  <td className="px-3 py-1 text-right">{fmt((showBod ? p.bodWithWorks : p.tpWithWorks) ?? 0)}</td>
                 </tr>
               ))}
           </tbody>
         </table>
       </details>
+      )}
       </div>
 
       <div className="space-y-4">
@@ -313,10 +356,10 @@ function Body({
           </>
         ) : (
           <>
-            Completely mixed lake model, calibrated to today&apos;s inflow and in-lake values, stepped monthly. Works start
-            now and reach full performance after the establishment period; inflow load grows at the load growth rate in
-            both scenarios. Wetland area and islands start at the funded amounts. BOD uses a wetland
-            background {bodBg} mg/L and {FI_BOD_REMOVAL_G_PER_DAY} g/day removed per island.
+            Year 0 is the inflow concentration (Cin). With no intervention it grows every year by{" "}
+            {Math.round(NO_INTERVENTION_TP_GROWTH * 100)}% for TP and {Math.round(NO_INTERVENTION_BOD_GROWTH * 100)}% for
+            BOD. Budget-limited and target-led start from the inflow concentration after treatment and move to the target
+            by year {TRAJECTORY_YEARS}, at the lake&apos;s self-assimilation rate.
           </>
         )}
       </p>

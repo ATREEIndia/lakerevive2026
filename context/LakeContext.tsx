@@ -13,7 +13,7 @@ import type {
   SelectedFeature,
   Step,
 } from "@/lib/types";
-import type { TrajectoryKey } from "@/lib/trajectory";
+import type { TrajectoryKey } from "@/lib/trajectory2";
 
 /** cIn/cOut are total phosphorus (TP); bodIn/bodOut are biochemical oxygen demand (BOD). */
 export type HydrologyKey = "qIn" | "qOut" | "cIn" | "cOut" | "bodIn" | "bodOut";
